@@ -10,7 +10,7 @@
     "ref": "v2",
     "sha": "ccced7af4f066f4fbe700cbf52564f7dfcdd729a"
   },
-  "prepared_at": "2026-12-02T15:21:43+00:00",
+  "prepared_at": "2026-12-02T16:00:04+00:00",
   "problems": [
     {
       "id": "recipesbase-julia-110",
@@ -35,8 +35,10 @@
       "depends_on": [],
       "requires": [
         {
-          "name": "Current PrecompileTools support on Julia 1.10",
-          "why": "Joint acceptance with current PrecompileTools remains pending; the Julia 1.10 isolation control used PrecompileTools 1.2.1."
+          "name": "PrecompileTools 1.4.0 with Julia 1.10 compatibility",
+          "repo": "nsiccha/PrecompileTools.jl",
+          "sha": "e1198b45970f68eb507df5088696ce49684c7eff",
+          "why": "The published compatibility revision used for the completed joint Julia 1.10 acceptance."
         }
       ],
       "validation": [
@@ -62,10 +64,20 @@
           "base": "ccced7af4f066f4fbe700cbf52564f7dfcdd729a",
           "julia": "1.10.12",
           "tests": [
-            "RecipesBase/test/runtests.jl with current PrecompileTools"
+            "Explicit public-revision installation and Pkg.precompile()",
+            "RecipesBase/test/runtests.jl with PrecompileTools 1.4.0"
           ],
-          "result": "not-run",
-          "detail": "Joint current-dependency acceptance remains pending with the repair owner and the shared PrecompileTools compatibility repair. The published RecipesBase metadata extension alone does not close this requirement."
+          "result": "passed",
+          "detail": "Complete producer source/log confirms public RecipesBase 27d626b6ee13fc89bac5a318dba45071931c311f (subdir RecipesBase) and PrecompileTools e1198b45970f68eb507df5088696ce49684c7eff installed together, both version 1.4.0. Explicit precompile and all 62 RecipesBase assertions passed on Julia 1.10.12; wrapper exit 0 in 18 seconds. This supersedes the earlier pending joint-acceptance status. Not rerun for index maintenance."
+        },
+        {
+          "base": "ccced7af4f066f4fbe700cbf52564f7dfcdd729a",
+          "julia": "1.10.12",
+          "tests": [
+            "PowerScaling portable package suite via Pkg.test(\"PowerScaling\"; allow_reresolve=false)"
+          ],
+          "result": "passed",
+          "detail": "Consumer-owner receipt reports 207/207 portable PowerScaling assertions with the same exact public RecipesBase and PrecompileTools revisions; its driver asserts both versions and git revisions before Pkg.test. Retained wrapper receipt confirms exit 0 in 84 seconds. Successful full stdout was removed, so 207 is the owner-recorded count, not an independently recounted log. The tested consumer adoption/CI candidate was unlanded at this receipt; this does not establish canonical consumer adoption. No R/BRM comparison or docs render was run. Not rerun for index maintenance."
         }
       ]
     }
