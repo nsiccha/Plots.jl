@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "line": {
+    "repo": "nsiccha/Plots.jl",
+    "ref": "dogfood",
+    "sha": "27d626b6ee13fc89bac5a318dba45071931c311f"
+  },
+  "upstream": {
+    "repo": "JuliaPlots/Plots.jl",
+    "ref": "v2",
+    "sha": "ccced7af4f066f4fbe700cbf52564f7dfcdd729a"
+  },
+  "prepared_at": "2026-12-02T15:21:43+00:00",
+  "problems": [
+    {
+      "id": "recipesbase-julia-110",
+      "role": "fix",
+      "title": "RecipesBase 1.4.0 compatibility with Julia 1.10",
+      "summary": "Upstream RecipesBase 1.4.0 declares Julia 1.12 as its minimum. This fork extends only RecipesBase/Project.toml to Julia 1.10 for consumers of the RecipesBase subdirectory; recipe source, package version, dependency range and other monorepo packages are unchanged. This is a fork support extension. Upstream reporting is pending; no issue or pull request has been filed for this repair.",
+      "repairs": [],
+      "upstream_refs": [],
+      "fix": {
+        "branch": "dogfood",
+        "commits": [
+          {
+            "sha": "27d626b6ee13fc89bac5a318dba45071931c311f",
+            "title": "Restore RecipesBase compatibility with Julia 1.10",
+            "original": [
+              "27d626b6ee13fc89bac5a318dba45071931c311f"
+            ]
+          }
+        ],
+        "why_together": "One metadata-only commit lowers the RecipesBase Julia compatibility floor from 1.12 to 1.10."
+      },
+      "depends_on": [],
+      "requires": [
+        {
+          "name": "Current PrecompileTools support on Julia 1.10",
+          "why": "Joint acceptance with current PrecompileTools remains pending; the Julia 1.10 isolation control used PrecompileTools 1.2.1."
+        }
+      ],
+      "validation": [
+        {
+          "base": "ccced7af4f066f4fbe700cbf52564f7dfcdd729a",
+          "julia": "1.10.12",
+          "tests": [
+            "RecipesBase/test/runtests.jl"
+          ],
+          "result": "passed",
+          "detail": "Repair-owner receipt at exact dogfood 27d626b6ee13fc89bac5a318dba45071931c311f: 62/62 upstream RecipesBase assertions, exit 0 in 14 seconds, with PrecompileTools 1.2.1. Isolation control only; this does not establish current-PrecompileTools acceptance on Julia 1.10. Tests were not rerun for index creation."
+        },
+        {
+          "base": "ccced7af4f066f4fbe700cbf52564f7dfcdd729a",
+          "julia": "1.13.4",
+          "tests": [
+            "RecipesBase/test/runtests.jl"
+          ],
+          "result": "passed",
+          "detail": "Repair-owner receipt at exact dogfood 27d626b6ee13fc89bac5a318dba45071931c311f: 62/62 upstream RecipesBase assertions, exit 0 in 11 seconds, with current PrecompileTools 1.4.0. Tests were not rerun for index creation. No full Plots build or Julia 1.11 run was performed."
+        },
+        {
+          "base": "ccced7af4f066f4fbe700cbf52564f7dfcdd729a",
+          "julia": "1.10.12",
+          "tests": [
+            "RecipesBase/test/runtests.jl with current PrecompileTools"
+          ],
+          "result": "not-run",
+          "detail": "Joint current-dependency acceptance remains pending with the repair owner and the shared PrecompileTools compatibility repair. The published RecipesBase metadata extension alone does not close this requirement."
+        }
+      ]
+    }
+  ]
+}
