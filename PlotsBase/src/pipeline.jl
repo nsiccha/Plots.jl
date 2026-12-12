@@ -31,6 +31,13 @@ RecipesPipeline.split_attribute(plt::Plot, key, val::SeriesAnnotations, indices)
     val.scalefactor,
 )
 
+# grouped into a matrix, as by `groupedbar`, each group gets the annotations of its column
+RecipesPipeline.groupedvec2mat(x_ind, x, val::SeriesAnnotations, groupby) = permutedims(
+    map(eachcol(RecipesPipeline.groupedvec2mat(x_ind, x, val.strs, groupby, text("")))) do strs
+        SeriesAnnotations(collect(strs), val.font, val.baseshape, val.scalefactor)
+    end,
+)
+
 ## Preprocessing attributes
 function RecipesPipeline.preprocess_axis_attrs!(plt::Plot, plotattributes, letter)
     # Fix letter for seriestypes that are x only but data gets passed as y
@@ -107,6 +114,9 @@ function _add_errorbar_kw(kw_list::Vector{KW}, kw::AKW)
                 errkw[:seriestype] = esym
                 errkw[:label] = ""
                 errkw[:primary] = false
+                # the ribbon or fill of the data series is not the error bars' one
+                errkw[:ribbon] = nothing
+                errkw[:fillrange] = nothing
                 push!(kw_list, errkw)
             end
         end
@@ -129,6 +139,7 @@ function _add_smooth_kw(kw_list::Vector{KW}, kw::AKW)
                     :x => sx,
                     :y => sy,
                     :fillrange => nothing,
+                    :marker_z => nothing,
                     :label => "",
                     :primary => false,
                 ),
@@ -176,8 +187,22 @@ function RecipesPipeline.process_sliced_series_attributes!(::Plot, kw_list)
         kw[:y_extrema] = ye
         kw[:z_extrema] = ze
 
+        # values given point by point pair with the data, which is 1-based by now
+        for (k, v) in kw
+            w = v isa Tuple ? map(RecipesPipeline._one_based, v) : RecipesPipeline._one_based(v)
+            w ≡ v || (kw[k] = w)
+        end
+
+        mz, y = get(kw, :marker_z, nothing), get(kw, :y, nothing)
+        if mz isa AbstractVector && y isa AbstractVector && length(mz) != length(y)
+            throw(ArgumentError("`marker_z` has $(length(mz)) values for $(length(y)) points"))
+        end
+
         rib = get(kw, :ribbon, default(:ribbon))
         fr = get(kw, :fillrange, default(:fillrange))
+        if fr isa Union{Dates.TimeType, AbstractArray{<:Dates.TimeType}}
+            kw[:fillrange] = fr = Dates.value.(fr)
+        end
         # map ribbon if it's a Function
         rib isa Function && (kw[:ribbon] = map(rib, kw[:x]))
 
@@ -246,6 +271,9 @@ function _subplot_setup(plt::Plot, plotattributes::AKW, kw_list::Vector{KW})
     for kw in kw_list
         # get the Subplot object to which the series belongs.
         sps = get(kw, :subplot, :auto)
+        sps isa Integer && sps > length(plt.subplots) && error(
+            "a series asks for subplot $sps, but the plot has only $(length(plt.subplots)) subplot(s)",
+        )
         sp = get_subplot(
             plt,
             _cycle(sps ≡ :auto ? plt.subplots : plt.subplots[sps], series_idx(kw_list, kw)),
@@ -351,6 +379,10 @@ RecipesPipeline.series_defaults(::Plot) = _series_defaults # in args.jl
 RecipesPipeline.is_seriestype_supported(::Plot, st) = is_seriestype_supported(st)
 
 function RecipesPipeline.add_series!(plt::Plot, plotattributes)
+    if plotattributes[:seriestype] ≡ :quiver  # drawn by the backend
+        quiver_field!(plotattributes)
+        plotattributes[:quiver] = quiver_components(plotattributes)
+    end
     sp = _prepare_subplot(plt, plotattributes)
     if (perm = plotattributes[:permute]) ≢ :none
         letter1, letter2 = perm

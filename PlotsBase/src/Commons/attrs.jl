@@ -764,7 +764,7 @@ function default(k::Symbol)
     haskey(_axis_defaults, k) && return _axis_defaults[k]
     if (axis_k = parse_axis_kw(k)) ≢ nothing
         letter, key = axis_k
-        return _axis_defaults_byletter[letter][key]
+        haskey(_axis_defaults_byletter[letter], key) && return _axis_defaults_byletter[letter][key]
     end
     k ≡ :letter && return k # for type recipe processing
     return missing
@@ -1205,9 +1205,12 @@ if plotattributes[csym] isa ColorPalette
     plotattributes[asym] isa AbstractVector || (α = plotattributes[asym])
     plotattributes[csym] = cgrad(plotattributes[csym], categorical = true, alpha = α)
 elseif !(plotattributes[csym] isa ColorGradient)
-    plotattributes[csym] =
+    plotattributes[csym] = if (sc = get(plotattributes, :seriescolor, nothing)) isa ColorGradient
+        sc
+    else
         typeof(plotattributes[asym]) <: AbstractVector ? cgrad() :
-        cgrad(alpha = plotattributes[asym])
+            cgrad(alpha = plotattributes[asym])
+    end
 end
 
 # get a good default linewidth... 0 for surface and heatmaps

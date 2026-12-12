@@ -154,9 +154,19 @@ end
     @test_logs (:warn, r"markerstrokestyle not supported") plot(1:2, markerstrokestyle = :dash)
 end
 
+@testset "unknown keyword starting with an axis letter" begin
+    @test ismissing(PlotsBase.default(:xribbon))
+    @test_logs (:warn, r"xribbon is neither an attribute") plot(1:2, xribbon = 1)
+end
+
 @testset "margin" begin
     # github.com/JuliaPlots/Plots.jl/issues/4522
     @test show(devnull, matrixheatmap(reshape(1:12, 3, 4))) isa Nothing
+end
+
+@testset "palette as a string" begin
+    @test plot(1:3; palette = "seaborn_colorblind")[1][:color_palette] ==
+        plot(1:3; palette = :seaborn_colorblind)[1][:color_palette]
 end
 
 @testset "Formatters" begin
@@ -202,4 +212,27 @@ end
     @test printed("lims") == printed("xlims")
     @test startswith(printed("linewidth"), ":linewidth\n")
     @test_throws ErrorException printed("nothere")
+end
+
+@testset "userplot! on a subplot" begin
+    # github.com/JuliaPlots/Plots.jl/issues/4898
+    pl = plot(layout = (2, 1))
+    matrixheatmap!(pl[1], reshape(1:12, 3, 4))
+    @test length(pl[1].series_list) == 1
+    @test isempty(pl[2].series_list)
+end
+
+@testset "`line_z` colors with the `seriescolor` gradient when `linecolor` is not one" begin
+    pl = plot(0:10; line_z = 0:10, c = :blues, lc = :blue)
+    @test pl[1][1][:linecolor] == cgrad(:blues)
+    pl = plot(0:10; marker_z = 0:10, c = :blues, mc = :blue, seriestype = :scatter)
+    @test pl[1][1][:markercolor] == cgrad(:blues)
+end
+
+@testset "`marker_z` gives one value per point (#4077)" begin
+    @test_throws "`marker_z` has 4 values for 3 points" scatter(1:3, 4:6; marker_z = 1:4)
+    @test_throws "`marker_z` has 2 values for 3 points" scatter(1:3, 4:6; marker_z = 1:2)
+    @test scatter(1:3, 4:6; marker_z = 1:3)[1][1][:marker_z] == 1:3
+    pl = scatter(1:3, [4, 6, 5]; marker_z = 1:3, smooth = true)
+    @test pl[1][2][:marker_z] ≡ nothing
 end

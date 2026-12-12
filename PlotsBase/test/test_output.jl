@@ -66,6 +66,9 @@ if Sys.isunix()
         pl = plot(1:2)
         @test startswith(sprint(io -> PlotsBase.pdf(pl, io)), "%PDF")
         @test startswith(sprint(io -> PlotsBase.svg(pl, io)), "<svg")
+        # the dpi scales a png, github.com/JuliaPlots/Plots.jl/issues/3199
+        png_width(pl) = ntoh(only(reinterpret(UInt32, codeunits(sprint(io -> PlotsBase.png(pl, io)))[17:20])))
+        @test png_width(plot(1:2; size = (300, 200), dpi = 200)) == 600
     end
 end
 
@@ -104,6 +107,11 @@ end
         PlotsBase._show(io, MIME("text/html"), pl)
         pl.attr[:html_output_format] = :txt
         PlotsBase._show(io, MIME("text/html"), pl)
+    end
+    # a saved file states its encoding, github.com/JuliaPlots/Plots.jl/issues/4776
+    with(:plotly) do
+        fn = PlotsBase.html(plot(1:2; ylabel = "mean ± SE"), tempname())
+        @test startswith(read(fn, String), "<meta charset=\"utf-8\">")
     end
 end
 

@@ -111,9 +111,16 @@ function update_child_bboxes!(layout::GridLayout, minimum_perimeter = [0mm, 0mm,
     pad_right[end] = max(pad_right[end], rightpad(minimum_perimeter))
     pad_bottom[end] = max(pad_bottom[end], bottompad(minimum_perimeter))
 
-    # scale this up to the total padding in each direction, and limit padding to 95%
-    total_pad_horizontal = min(0.95width(layout), sum(pad_left + pad_right))
-    total_pad_vertical = min(0.95height(layout), sum(pad_top + pad_bottom))
+    # limit the padding in each direction to 95% of the layout, shrinking every pad alike
+    if (total_pad_horizontal = sum(pad_left + pad_right)) > (max_pad_horizontal = 0.95width(layout))
+        s = max_pad_horizontal / total_pad_horizontal
+        pad_left, pad_right, total_pad_horizontal = s * pad_left, s * pad_right, max_pad_horizontal
+    end
+
+    if (total_pad_vertical = sum(pad_top + pad_bottom)) > (max_pad_vertical = 0.95height(layout))
+        s = max_pad_vertical / total_pad_vertical
+        pad_top, pad_bottom, total_pad_vertical = s * pad_top, s * pad_bottom, max_pad_vertical
+    end
 
     # now we can compute the total plot area in each direction
     total_plotarea_horizontal = width(layout) - total_pad_horizontal
@@ -150,12 +157,7 @@ function update_child_bboxes!(layout::GridLayout, minimum_perimeter = [0mm, 0mm,
 
         # this is the minimum perimeter as decided by this child's parent, so that
         # all children on this border have the same value
-        min_child_perim = [
-            c == 1 ? leftpad(layout) : pad_left[c],
-            r == 1 ? toppad(layout) : pad_top[r],
-            c == nc ? rightpad(layout) : pad_right[c],
-            r == nr ? bottompad(layout) : pad_bottom[r],
-        ]
+        min_child_perim = [pad_left[c], pad_top[r], pad_right[c], pad_bottom[r]]
         # recursively update the child's children
         update_child_bboxes!(child, min_child_perim)
     end
@@ -261,8 +263,16 @@ function layout_attrs(m::AbstractVecOrMat)
     return layout_attrs(gl)
 end
 
-# recursively get the size of the grid
-layout_attrs(layout::GridLayout) = layout, calc_num_subplots(layout)
+# recursively get the size of the grid, building on a copy so that the layout given can be used again
+layout_attrs(layout::GridLayout) = copy_layout(layout), calc_num_subplots(layout)
+
+function copy_layout(l::GridLayout, parent = l.parent)
+    gl = GridLayout(parent, l.minpad, l.bbox, similar(l.grid), copy(l.widths), copy(l.heights), copy(l.attr))
+    foreach(i -> gl.grid[i] = copy_layout(l.grid[i], gl), eachindex(l.grid))
+    return gl
+end
+copy_layout(l::EmptyLayout, parent) = EmptyLayout(parent, l.bbox, copy(l.attr))
+copy_layout(l, parent) = l
 
 layout_attrs(n_override::Integer, layout::Union{AbstractVecOrMat, GridLayout}) =
     layout_attrs(layout)
@@ -356,11 +366,10 @@ end
 function link_subplots(a::AbstractArray{AbstractLayout}, axissym::Symbol)
     subplots = []
     for l in a
-        if isa(l, Subplot)
-            push!(subplots, l)
-        elseif isa(l, GridLayout) && size(l) == (1, 1)
-            push!(subplots, l[1, 1])
+        while l isa GridLayout && size(l) == (1, 1)
+            l = l[1, 1]
         end
+        l isa Subplot && push!(subplots, l)
     end
     return subplots
 end
@@ -407,10 +416,6 @@ function twin(sp, letter)
         ax = orig_sp[get_attr_symbol(letter, :axis)]
         ax[:grid] = false  # disable the grid (overlaps with twin axis)
     end
-    if orig_sp[:framestyle] ≡ :box
-        # incompatible with shared axes (see github.com/JuliaPlots/Plots.jl/issues/2894)
-        orig_sp[:framestyle] = :axes
-    end
     plot!(
         plt;
         inset = (sp[:subplot_index], bbox(0, 0, 1, 1)),
@@ -456,4 +461,13 @@ istwin(sp) = sp.parent isa Subplot && sp[:relative_bbox] == bbox(0, 0, 1, 1)
 function twins(sp)
     istwin(sp) && (sp = sp.parent)
     return [sp; filter(s -> s.parent ≡ sp && istwin(s), sp.plt.inset_subplots)]
+end
+
+# the side opposite an axis, where a box repeats its ticks, holds the axis of a twin
+function twin_on_other_side(sp, letter)
+    ax = sp[get_attr_symbol(letter, :axis)]
+    return any(twins(sp)) do s
+        tax = s[get_attr_symbol(letter, :axis)]
+        s ≢ sp && tax[:showaxis] && tax[:mirror] ≠ ax[:mirror]
+    end
 end

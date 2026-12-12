@@ -64,6 +64,17 @@ end
     @test_throws ErrorException plot(map(_ -> plot(1:2), 1:5)...; layout = grid(2, 2))
 end
 
+@testset "Reusing a layout (#4579)" begin
+    l, wl = grid(1, 2), @layout [a{0.3w} b]
+    a, b = plot(1:3), plot(3:-1:1)
+    for _ in 1:2
+        @test length(plot(a, b; layout = l).subplots) == 2
+        @test length(plot(rand(3, 2); layout = l).subplots) == 2
+        @test plot(rand(3, 2); layout = wl).layout.widths[1] == 0.3PlotsBase.pct
+    end
+    @test all(c -> c isa PlotsBase.EmptyLayout, l.grid)
+end
+
 @testset "Allowed grid widths/heights" begin
     @test_nowarn grid(2, 1, heights = [0.5, 0.5])
     @test_nowarn grid(4, 1, heights = [0.3, 0.3, 0.3, 0.1])
@@ -91,6 +102,13 @@ end
     @test minpad((600, 600)) == minpad((600, 200)) == minpad((200, 600))
 end
 
+@testset "Subplots stay on the canvas when their padding takes up all of it" begin
+    # github.com/JuliaPlots/Plots.jl/issues/4246
+    pl = plot(map(_ -> plot(1:3), 1:10)..., layout = (10, 1))
+    PlotsBase.prepare_output(pl)
+    @test PlotsBase.Commons.bottom(PlotsBase.bbox(pl[end])).value ≈ (pl[:size][2] * PlotsBase.px).value
+end
+
 @testset "Margins" begin
     # the margin is the whole border, github.com/JuliaPlots/Plots.jl/pull/3942
     function minpad(margin)
@@ -101,6 +119,20 @@ end
     mm = PlotsBase.mm
     @test minpad(0mm) == (0mm, 0mm, 0mm, 0mm)
     @test minpad(5mm) == (5mm, 5mm, 5mm, 5mm)
+end
+
+@testset "Negative margins" begin
+    # github.com/JuliaPlots/Plots.jl/issues/2817
+    mm = PlotsBase.mm
+    pl = plot(
+        map(_ -> heatmap(randn(2, 2)), 1:4)...;
+        axis = false, colorbar = false, margin = -4mm,
+    )
+    PlotsBase.prepare_output(pl)
+    # no room for tick labels which are not drawn, and nothing falls outside of the canvas
+    @test pl[1].minpad == ntuple(_ -> -4mm, 4)
+    @test all(sp -> PlotsBase.left(PlotsBase.plotarea(sp)) ≥ 0mm, pl.subplots)
+    @test all(sp -> PlotsBase.top(PlotsBase.plotarea(sp)) ≥ 0mm, pl.subplots)
 end
 
 @testset "Coverage" begin
@@ -119,7 +151,8 @@ end
     @test gl isa PlotsBase.GridLayout
     @test length(gl) == 1
     @test size(gl) == (1, 1)
-    @test PlotsBase.layout_attrs(gl) == (gl, 1)
+    cgl, n = PlotsBase.layout_attrs(gl)
+    @test n == 1 && cgl.grid == gl.grid
 
     @test size(pl, 1) == 2
     @test size(pl, 2) == 2
@@ -196,4 +229,17 @@ end
     pl = plot(LinkedDates())
     @test PlotsBase.xlims(pl[1]) == PlotsBase.xlims(pl[2])
     @test PlotsBase.ylims(pl[1]) != PlotsBase.ylims(pl[2])
+end
+
+@testset "Series in a missing subplot" begin
+    # github.com/JuliaPlots/Plots.jl/issues/5384
+    pl = plot(1:2)
+    @test_throws "has only 1 subplot" plot!(pl, 1:2; subplot = 2)
+    @test_throws "has only 1 subplot" plot!(pl, 1:2; subplot = 3)
+end
+
+@testset "Link nested plots" begin
+    pl = plot(map(i -> plot(plot(i .* (1:3)); title = "$i"), 1:2)..., link = :all)
+    @test PlotsBase.xlims(pl[1]) == PlotsBase.xlims(pl[2])
+    @test PlotsBase.ylims(pl[1]) == PlotsBase.ylims(pl[2])
 end

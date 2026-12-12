@@ -26,6 +26,23 @@ import RecipesBase: @recipe
 
     delete!(dd, :qux)
     @test !haskey(dd, :qux)
+
+    # github.com/JuliaPlots/Plots.jl/issues/4437
+    dd = DefaultsDict(Dict{Symbol, Any}(:a => 1, :b => 2), Dict{Symbol, Any}(Symbol(:k, i) => i for i in 1:100))
+    dd[:k3] = -3
+    @test length(dd) == length(collect(dd)) == 102
+    @test collect(keys(dd))[1:3] == collect(explicitkeys(dd))
+    @test Dict(dd) == merge(dd.defaults, dd.explicit)
+    function count_pairs(d)
+        n = 0
+        for _ in d
+            n += 1
+        end
+        return n
+    end
+    count_pairs(dd)
+    @test @allocated(count_pairs(dd)) == 0
+    @test isempty(DefaultsDict(Dict{Symbol, Any}(), Dict{Symbol, Any}()))
 end
 
 @testset "coverage" begin
@@ -62,6 +79,7 @@ end
 
     volume = Volume(zeros(Float32, 1, 2, 3))
     @test copy(volume) isa Volume
+    @test Volume(ones(Int, 2, 2, 2), 1:3, 1:3, 0:0.5:1).z_extents === (0.0, 1.0)
     @test Array(volume) |> size == (1, 2, 3)
     @test eltype(volume) == Float32
 
@@ -76,7 +94,8 @@ end
     @test RecipesPipeline._nobigs(zeros(BigInt, 2)) |> eltype == Int64
 
     @test dateformatter(1) == "0001-01-01"
-    @test dateformatter(1.0) == "0001-01-01T00:00:00"
+    @test dateformatter(1.0) == "0001-01-01"
+    @test dateformatter(1.5) == "0001-01-01T12:00:00"
     @test datetimeformatter(1) == "0000-12-31T00:00:00.001"
     @test timeformatter(1) == "00:00:00.000000001"
     @test RecipesPipeline.epochdays2epochms(1) == 86_400_000
@@ -148,6 +167,13 @@ end
     sd = _prepare_series_data(skipmissing(1:5))
     @test length(sd) == 5
     # TODO String, Volume etc
+end
+
+@testset "functions returning missing (#1706)" begin
+    f(x) = x < 0 ? missing : x
+    @test isequal(RecipesPipeline._compute_y(-2:2, f, nothing), [NaN, NaN, 0, 1, 2])
+    xs, ys = RecipesPipeline._scaled_adapted_grid(f, :identity, :identity, -2, 2)
+    @test any(isnan, ys) && all(y -> isnan(y) || y ≥ 0, ys)
 end
 
 @testset "takes_positions" begin
