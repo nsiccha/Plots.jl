@@ -3,20 +3,20 @@
   "line": {
     "repo": "nsiccha/Plots.jl",
     "ref": "dogfood",
-    "sha": "27d626b6ee13fc89bac5a318dba45071931c311f"
+    "sha": "7edb9f64bda24e978ef48918a4f96d5593cdd033"
   },
   "upstream": {
     "repo": "JuliaPlots/Plots.jl",
     "ref": "v2",
-    "sha": "ccced7af4f066f4fbe700cbf52564f7dfcdd729a"
+    "sha": "2a2eee39f15591954ef1090fcb585b721c45cd06"
   },
-  "prepared_at": "2026-12-02T16:00:04+00:00",
+  "prepared_at": "2026-12-12T12:44:17Z",
   "problems": [
     {
       "id": "recipesbase-julia-110",
       "role": "fix",
       "title": "RecipesBase 1.4.0 compatibility with Julia 1.10",
-      "summary": "Upstream RecipesBase 1.4.0 declares Julia 1.12 as its minimum. This fork extends only RecipesBase/Project.toml to Julia 1.10 for consumers of the RecipesBase subdirectory; recipe source, package version, dependency range and other monorepo packages are unchanged. This is a fork support extension. Upstream reporting is pending; no issue or pull request has been filed for this repair.",
+      "summary": "Upstream RecipesBase 1.4.0 declares Julia 1.12 as its minimum. The fork lowers the Julia requirement to 1.10 for RecipesBase alone. It uses the upstream recipe code and leaves the other Plots packages unchanged.",
       "repairs": [],
       "upstream_refs": [],
       "fix": {
@@ -78,6 +78,16 @@
           ],
           "result": "passed",
           "detail": "Consumer-owner receipt reports 207/207 portable PowerScaling assertions with the same exact public RecipesBase and PrecompileTools revisions; its driver asserts both versions and git revisions before Pkg.test. Retained wrapper receipt confirms exit 0 in 84 seconds. Successful full stdout was removed, so 207 is the owner-recorded count, not an independently recounted log. The tested consumer adoption/CI candidate was unlanded at this receipt; this does not establish canonical consumer adoption. No R/BRM comparison or docs render was run. Not rerun for index maintenance."
+        },
+        {
+          "base": "2a2eee39f15591954ef1090fcb585b721c45cd06",
+          "julia": "1.10.12",
+          "bounds": "forced",
+          "result": "passed",
+          "tests": [
+            "RecipesBase/test/runtests.jl with PrecompileTools 1.4.0"
+          ],
+          "detail": "65 of 65 assertions passed on 7edb9f64bda24e978ef48918a4f96d5593cdd033. The complete RecipesBase suite used PrecompileTools e1198b45970f68eb507df5088696ce49684c7eff. Coverage includes returning no data after an attribute assignment, lowercase user-plot names and adding a user plot to a subplot. Other Plots packages were outside this check."
         }
       ]
     }
