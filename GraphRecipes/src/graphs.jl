@@ -125,7 +125,7 @@ get_adjacency_matrix(
 
 # -----------------------------------------------------
 
-get_adjacency_list(mat::AbstractMatrix) = get_adjacency_list(get_source_destiny_weight(mat))
+get_adjacency_list(mat::AbstractMatrix) = get_adjacency_list(get_source_destiny_weight(mat)...)
 
 function get_adjacency_list(
         source::AbstractVector{Int},
@@ -150,24 +150,6 @@ function make_symmetric(A::AbstractMatrix)
         A[i, j] = A[j, i] = A[i, j] + A[j, i]
     end
     return A
-end
-
-function compute_laplacian(adjmat::AbstractMatrix, node_weights::AbstractVector)
-    n, m = size(adjmat)
-    @assert n == m == length(node_weights)
-
-    # scale the edge values by the product of node_weights, so that "heavier" nodes also form
-    # stronger connections
-    adjmat = adjmat .* sqrt(node_weights * node_weights')
-
-    # D is a diagonal matrix with the degrees (total weights for that node) on the diagonal
-    deg = vec(sum(adjmat; dims = 1)) - diag(adjmat)
-    D = diagm(0 => deg)
-
-    # Laplacian (L = D - adjmat)
-    L = eltype(adjmat)[i == j ? deg[i] : -adjmat[i, j] for i in 1:n, j in 1:n]
-
-    return L, D
 end
 
 import Graphs
@@ -261,7 +243,7 @@ Visualize the graph `g`, where `g` represents a graph via a matrix or a
 `Graphs.graph`.
 ## Keyword arguments
 ```
-dim = 2
+dim = 2  # 3 when z is given
 free_dims = nothing
 T = Float64
 curves = true
@@ -269,6 +251,7 @@ curvature_scalar = 0.05
 root = :top
 node_weights = nothing
 names = []
+fit_names = true  # size each node to fit its name, else all nodes have size `nodesize`
 fontsize = 7
 nodeshape = :hexagon
 nodesize = 0.1
@@ -307,7 +290,7 @@ more details.
 
 @recipe function f(
         g::GraphPlot;
-        dim = 2,
+        dim = nothing,
         free_dims = nothing,
         T = Float64,
         curves = true,
@@ -315,6 +298,7 @@ more details.
         root = :top,
         node_weights = nothing,
         names = [],
+        fit_names = true,
         fontsize = 7,
         nodeshape = :hexagon,
         nodesize = 0.1,
@@ -410,6 +394,7 @@ more details.
         plotattributes[:markershape] = :circle
     end
 
+    dim = something(dim, isnothing(z) ? 2 : 3)
     @assert dim in (2, 3)
     is3d = dim == 3
     adj_mat = get_adjacency_matrix(g.args...)
@@ -424,11 +409,6 @@ more details.
     end
 
     source, destiny, weights = get_source_destiny_weight(g.args...)
-    if !(eltype(source) <: Integer)
-        names = unique(sort(vcat(source, destiny)))
-        source = Int[findfirst(names, si) for si in source]
-        destiny = Int[findfirst(names, di) for di in destiny]
-    end
     names = map(s -> isnothing(s) || ismissing(s) ? "" : s, names)
     n = infer_size_from(source, destiny)
     display_n = trim ? n : nr  # number of displayed nodes
@@ -478,17 +458,7 @@ more details.
         xlims --> xl
         ylims --> yl
         aspect_ratio --> :equal
-    elseif all(axis_buffer .< 0) # equal axes
-        ahw = 1.2 * 0.5 * maximum(v -> maximum(v) - minimum(v), xyz)
-        xcenter = mean(extrema(x))
-        #xlims --> (xcenter-ahw, xcenter+ahw)
-        ycenter = mean(extrema(y))
-        #ylims --> (ycenter-ahw, ycenter+ahw)
-        if is3d
-            zcenter = mean(extrema(z))
-            #zlims --> (zcenter-ahw, zcenter+ahw)
-        end
-    else
+    elseif !all(axis_buffer .< 0)  # negative buffers leave the limits alone
         xlims = ignorenan_extrema(x)
         if method != :chorddiagram && numnothing > 0
             x .-= mean(x)
@@ -523,7 +493,7 @@ more details.
             node_weight =
                 isnothing(node_weights) ? 1 :
                 (10 + 100node_weights[i] / sum(node_weights)) / 50
-            xextent, yextent = if isempty(names)
+            xextent, yextent = if isempty(names) || !fit_names
                 [
                     x[i] .+ [-0.5nodesize * node_weight, 0.5nodesize * node_weight],
                     y[i] .+ [-0.5nodesize * node_weight, 0.5nodesize * node_weight],
@@ -1165,4 +1135,4 @@ more details.
     xyz
 end
 
-@recipe f(g::AbstractGraph) = GraphPlot(get_source_destiny_weight(get_adjacency_list(g)))
+@recipe f(g::AbstractGraph) = GraphPlot((g,))

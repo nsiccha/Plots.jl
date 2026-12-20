@@ -4,7 +4,7 @@ using REPL
 const _plotly_local_file_path = Ref{Union{Nothing, String}}(nothing)
 # use fixed version of Plotly instead of the latest one for stable dependency
 # see github.com/JuliaPlots/Plots.jl/pull/2779
-const _plotly_min_js_filename = "plotly-2.3.0.min.js"  # must match https://github.com/JuliaPlots/PlotlyJS.jl/blob/master/deps/plotly_cdn_version.jl
+const _plotly_min_js_filename = "plotly-2.35.2.min.js"  # must match https://github.com/JuliaPlots/PlotlyJS.jl/blob/master/deps/plotly_cdn_version.jl
 
 const _requirejs_version = v"2.3.7"
 
@@ -119,6 +119,7 @@ function diagnostics(io::IO = stdout)
     return nothing
 end
 
+# COV_EXCL_START
 macro precompile_backend(backend_package)
     abstract_backend = Symbol(backend_package, :Backend)
     return quote
@@ -154,6 +155,7 @@ macro precompile_backend(backend_package)
                             pl = current()
                             show(devnull, pl)
                             if backend_name() ≡ :plotlyjs
+                                show(PipeBuffer(), MIME"text/html"(), pl)
                                 return  # FIXME: precompilation hang
                             end
                             if backend_name() ≡ :pgfplotsx
@@ -191,3 +193,4 @@ macro precompile_backend(backend_package)
         end
     end |> esc
 end
+# COV_EXCL_STOP

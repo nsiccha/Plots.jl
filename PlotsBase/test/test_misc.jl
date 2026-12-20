@@ -107,6 +107,17 @@ end
         PlotsBase.legend_angle((20.0, :inner)) ==
         (20.0, :inner)
     @test PlotsBase.legend_angle((20.0, 10.0)) == (20.0, 10.0)
+    @test_throws ErrorException plot(1:3, legend = :horizontal)
+end
+
+@testset "Twins at the same legend position share one legend (#2417)" begin
+    labels(sp) = [s[:label] for s in PlotsBase.legend_series_list(sp)]
+    pl = plot(1:2; label = "a")
+    plot!(twinx(pl), 2:3; label = "b")
+    @test isempty(labels(pl[1])) && labels(pl[2]) == ["a", "b"]
+    pl = plot(1:2; label = "a", legend = :topleft)
+    plot!(twinx(pl), 2:3; label = "b", legend = :topright)
+    @test labels(pl[1]) == ["a"] && labels(pl[2]) == ["b"]
 end
 
 @testset "axis letter" begin
@@ -174,6 +185,13 @@ end
     @test fr == (y .- lo, y .+ hi)
 end
 
+@testset "A missing fill bound leaves a gap" begin
+    fr(; kw...) = plot(1:3; kw...)[1][1][:fillrange]
+    @test isequal(fr(fillrange = [0, missing, 0]), [0, NaN, 0])
+    @test isequal(fr(fillrange = [Inf, missing, Inf]), [Inf, NaN, Inf])
+    @test isequal(fr(ribbon = [1, missing, 1]), ([0, NaN, 2], [2, NaN, 4]))
+end
+
 @testset "Extract subplot" begin  # github.com/JuliaPlots/Plots.jl/issues/4045
     x1, y1 = -1:5, 4:10
     x2, y2 = rand(10), rand(10)
@@ -239,6 +257,13 @@ end
     @test plot(skipmissing(1:5)) isa PlotsBase.Plot
 end
 
+# one `x` for many `y` values, as `boxplot(["a" "b"], y)` has for each column
+@recipe function f(::Type{Val{:one_x}}, x, y, z)
+    x := fill(only(x), length(y))
+    seriestype := :scatter
+    ()
+end
+
 with(:gr) do
     @testset "text" begin
         io = PipeBuffer()
@@ -297,7 +322,7 @@ with(:gr) do
         @test plot([1, 2, 5], seriestype = :scatterpath) isa PlotsBase.Plot
         @test plot(1:2, 1:2, 1:2, seriestype = :scatter3d) isa PlotsBase.Plot
 
-        let pl = plot(1:2, -1:1, limits_modifiers = :none)
+        let pl = plot([1, 1.5, 2], -1:1, limits_modifiers = :none)
             abline!([0, 3], [5, -5])
             @test xlims(pl) == (+1, +2)
             @test ylims(pl) == (-1, +1)
@@ -331,8 +356,16 @@ with(:gr) do
             end
         end
 
-        # github.com/JuliaPlots/Plots.jl/issues/4692
-        @test_throws "needs the triangles as `connections`" show(IOBuffer(), MIME("image/png"), mesh3d(x, y, z))
+        # github.com/JuliaPlots/Plots.jl/issues/4692: without them, the triangles of the points seen from above
+        svg = sprint(show, MIME("image/svg+xml"), mesh3d(x, y, z; fillcolor = :blue))
+        @test count("fill=\"#0000ff\"", svg) == 2
+        @test_throws "equally sized" show(IOBuffer(), MIME("image/png"), mesh3d(x, y, z; connections = ([0], [1, 2], [2])))
+        @test_throws "Unsupported `:connections` type" show(IOBuffer(), MIME("image/png"), mesh3d(x, y, z; connections = 1))
+        haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+            pl = mesh3d(x, y, z)
+            show(IOBuffer(), MIME("image/png"), pl)
+            @test length(only(pl[1][1][:serieshandle]).get_paths()) == 2
+        end
 
         # github.com/JuliaPlots/Plots.jl/pull/3835#issue-1002117649
         p0 = [0.0, 0.0, 0.0]
@@ -409,6 +442,7 @@ with(:gr) do
         @test (@test_logs (:warn, r"larger than") ncols(9)) == 5
         @test (@test_logs (:warn, r"undefined behaviour") ncols(0)) == 1
         @test (@test_logs (:warn, r"undefined behaviour") ncols(-3)) == 1
+        @test_throws r"`-1` for one row" plot(1:2; legend_column = :horizontal)
         @test_logs (:warn, r"undefined behaviour") png(
             plot(rand(2, 3); legend_column = -3, label = :auto),
             tempname(),
@@ -444,14 +478,14 @@ with(:gr) do
         end
     end
 
-    @testset "cycling" begin
-        # see github.com/JuliaPlots/Plots.jl/issues/4561
-        # and github.com/JuliaPlots/Plots.jl/issues/2980
-        # cycling arguments is a weird Plots feature - maybe remove in `2.0` ?
-        x = 0.0:0.1:1
-        y = rand(3)
-        show(devnull, scatter(x, y))
-        # show(devnull, plot(x, y))  # currently unsupported
+    @testset "data of different lengths (#2980, #4561)" begin
+        @test_throws "`x` has 11 values and `y` has 3" scatter(0:0.1:1, rand(3))
+        @test_throws "`x` has 3 values and `y` has 11" plot(1:3, 0:0.1:1)
+        @test_throws "`z` has 2 values and `y` has 3" scatter(1:3, 1:3, 1:2)
+        @test bar(0:3, [1, 2, 3]) isa PlotsBase.Plot  # the edges of the bars
+        @test heatmap(1:3, 1:2, rand(2, 3))[1][1][:x] == 1:3
+        # the series type of a recipe gives its data its own meaning
+        @test length(plot(["a" "b"], rand(5, 2); seriestype = :one_x)[1][2][:x]) == 5
     end
 end
 

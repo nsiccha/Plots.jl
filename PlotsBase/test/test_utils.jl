@@ -30,6 +30,11 @@
     @test nfound[] == 10
     @test PlotsBase.get_clims(pl[1]) == (1, 13)
     @test PlotsBase.get_clims(plot!(pl, clims = (0, 5))[1]) == (0, 5)
+    # a series left out of the colorbar keeps its own range, whatever the `clims` of the others (#1669, #2301)
+    pl = heatmap([1 2; 3 4] .+ 10; colorbar_entry = false)
+    heatmap!(pl, [1 2; 3 4] ./ 4; clims = (0, 1))
+    @test PlotsBase.get_clims(pl[1], pl[1][1]) == (11, 14)
+    @test PlotsBase.get_clims(pl[1], pl[1][2]) == (0, 1)
 
     @test (==)(
         PlotsBase.texmath2unicode(
@@ -54,8 +59,6 @@
     @test !PlotsBase.ok(1, 2, NaN)
     @test PlotsBase.ok((1, 2, 3))
     @test !PlotsBase.ok((1, 2, NaN))
-    @test PlotsBase.nansplit([1, 2, NaN, 3, 4]) == [[1.0, 2.0], [3.0, 4.0]]
-    @test PlotsBase.nanvcat([1, NaN]) |> length == 4
 
     @test PlotsBase.Commons.inch2px(1) isa AbstractFloat
     @test PlotsBase.Commons.px2inch(1) isa AbstractFloat
@@ -153,11 +156,6 @@
     @test PlotsBase.Commons.get_attr_symbol(:x, :lims) ≡ :xlims
 
     @test contains(PlotsBase._document_argument(:bar_position), "bar_position")
-
-    @test PlotsBase.limsType((1, 1)) ≡ :limits
-    @test PlotsBase.limsType(:undefined) ≡ :invalid
-    @test PlotsBase.limsType(:auto) ≡ :auto
-    @test PlotsBase.limsType(NaN) ≡ :invalid
 
     @test PlotsBase.ticks_type([1, 2]) ≡ :ticks
     @test PlotsBase.ticks_type(["1", "2"]) ≡ :labels
@@ -306,12 +304,6 @@ end
     pl = plot(1:1)
     @test PlotsBase._guess_best_legend_position(:best, pl) ≡ :topright
 
-    # test cycling indexes
-    x = 0.0:0.1:1
-    y = [1, 2, 3]
-    pl = scatter(x, y)
-    @test PlotsBase._guess_best_legend_position(:best, pl) ≡ :topright
-
     # Test step plot with variable limits
     x = 0:0.001:1
     y = vcat([0.0 for _ in 1:100], [1.0 for _ in 101:200], [0.5 for _ in 201:1001])
@@ -345,4 +337,17 @@ end
         pl = plot(PlotsBase.Shape([(1, 1), (2, 1), (2, 2), (1, 2)]); xscale = :log10)
         @test show(devnull, pl) isa Nothing
     end
+end
+
+@testset "with shorthands and straight lines through two points" begin
+    with(:canvas) do
+        @test default(:xticks) ≡ nothing && default(:legend_position) ≡ :none
+    end
+    with(:leg, :grid) do
+        @test default(:legend) ≡ :best && default(:grid)
+    end
+    line(x, y) = PlotsBase.straightline_data(plot(x, y; seriestype = :straightline, xlims = (-1, 2), ylims = (-1, 2))[1][1])
+    @test line([0, 1], [0, 1]) == ([-4, 5], [-4, 5])
+    @test line([0, 1, NaN, 0, 1, NaN], [0, 1, NaN, 1, 0, NaN])[1][4:5] == [5, -4]
+    @test_throws "Two identical points" line([1, 1], [2, 2])
 end

@@ -109,6 +109,8 @@ const _arg_desc = KW(
         Show the legend ? Can also be a (x,y) tuple or Symbol (legend position) or angle (angle,in-out) tuple. Bottom left corner of legend is placed at (x,y).
         Choose from (`:none`, `:best`, `:inline`, `:inside`, `:legend`) or any valid combination of `:(outer ?)(top/bottom ?)(right/left ?)`, i.e.: `:top`, `:topright`, `:outerleft`, `:outerbottomright` ... (note: only some may be supported in each backend).""",
     ),
+    :legend_markersize => (Union{Real, Symbol}, "Size of the markers in the legend keys, in the units of `markersize`. `:auto` sizes them from `legend_font_size`, `:series` keeps the size of each series."),
+    :legend_rotation => (Real, "Angle in degrees by which the legend keys are turned counterclockwise, their markers staying upright. `legend_font_rotation` turns the labels."),
     :legend_column => (Integer, "Number of columns in the legend, filled row by row. `-1` puts every entry in one row (horizontal legend)."),
     :legend_order => (Union{Symbol, AVec{<:Integer}}, "Order of the legend entries: `:normal` follows the series and `:reversed` goes from the last to the first, which suits a stack such as `areaplot` whose first series is at the bottom. A permutation of the entries such as `[3, 1, 2]` gives any other order (not supported by pgfplotsx)."),
     :legend_title_font => (Font, "Font of the legend title."),
@@ -150,6 +152,7 @@ const _arg_desc = KW(
     :annotation_font_color => (ColorType, "Annotations color."),
     :projection => (Union{AStr, Symbol}, "`3d` or `polar`."),
     :projection_type => (Symbol, "3d plots projection type: :auto (backend dependent), :persp(ective), :ortho(graphic)."),
+    :theta_offset => (Real, "Angle in radians at which a polar plot puts its zero angle, counterclockwise from the right: `π/2` puts it at the top. `xflip = true` runs the angles clockwise."),
     :aspect_ratio => (Union{Symbol, Real}, "Plot area is resized so that 1 y-unit is the same size as `aspect_ratio` x-units. With `:none`, images inherit aspect ratio of the plot area. Use `:equal` for unit aspect ratio."),
     :margin => (Union{Tuple, Real}, "A length such as `(5, :mm)` or `5 * PlotsBase.mm` (`px`, `cm`, `inch` and `pt` likewise). Base for individual margins... not directly used. Specifies the padding around subplots, outside their ticks, guides and title, so `0mm` leaves no border."),
     :left_margin => (Union{Tuple, Real, Symbol}, "Specifies the extra padding to the left of the subplot (`:match` matches `:margin`)."),
@@ -204,6 +207,8 @@ const _arg_desc = KW(
     :minorgridstyle => (Symbol, "Style of the minor grid lines. Choose from $(Commons._all_styles)."),
     :minorgridlinewidth => (Real, "Width of the minor grid lines (in pixels)."),
     :tick_direction => (Symbol, "Direction of the ticks. Choose from (`:in`, `:out`, `:none`)."),
+    :border_width => (Union{Real, Symbol}, "Width of the axis line and of the frame on its sides (in pixels). `:auto` keeps the backend default."),
+    :tick_line_width => (Union{Real, Symbol}, "Width of the tick marks (in pixels). `:auto` keeps the backend default."),
     :showaxis => (Union{Bool, Symbol, AStr}, "Show the axis. `true`, `false`, `:show`, `:hide`, `:yes`, `:no`, `:x`, `:y`, `:z`, `:xy`, ..., `:all`, `:off`."),
     :limits_modifiers => (
         Union{Symbol, NamedTuple, Tuple}, """

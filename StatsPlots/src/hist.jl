@@ -9,15 +9,16 @@
         trim = false,
         bandwidth = KernelDensity.default_bandwidth(y),
         bivariate = false,
+        kernel = Normal,
     )
     wts = plotattributes[:weights]
     if !bivariate
-        newy, newx = violin_coords(y; trim, wts, bandwidth)
+        newy, newx = violin_coords(y; trim, wts, bandwidth, kernel)
         x := newx
         y := newy
         seriestype := :path
     else  # the contours of the 2D density of `x` and `y`
-        kw = bandwidth isa Tuple ? (; bandwidth) : (;)
+        kw = bandwidth isa Tuple ? (; bandwidth, kernel) : (; kernel)
         wts ≡ nothing || (kw = (; kw..., weights = weights(wts)))
         k = KernelDensity.kde((x, y); kw...)
         x := k.x
@@ -46,6 +47,7 @@ Given samples of two variables `x` and `y`, draw the contours of their 2D kernel
 - `trim`::Bool: enables cutting off the distribution tails.
 - `bandwidth`::Number: a low bandwidth induces under-smoothing, whilst a high bandwidth induces over-smoothing.
   A tuple `(bx, by)` for the 2D density.
+- `kernel = Normal`: the kernel, a distribution type such as `Uniform` or `SymTriangularDist`.
 
 # Examples
 ```julia-repl
@@ -83,9 +85,10 @@ density!(plt::PlotsBase.AbstractPlot, x::AbstractVector{<:Real}, y::AbstractVect
         trim = false,
         npoints = 200,
         bandwidth = KernelDensity.default_bandwidth(y),
+        kernel = Normal,
     )
     newy, newx =
-        violin_coords(y, trim = trim, wts = plotattributes[:weights], bandwidth = bandwidth)
+        violin_coords(y, trim = trim, wts = plotattributes[:weights], bandwidth = bandwidth, kernel = kernel)
 
     newy = cumsum(float(yi) for yi in newy)
     newy ./= newy[end]
@@ -163,7 +166,7 @@ groupedhist(randn(200), group = repeat(["a", "b"], 100), bar_position = :stack)
 """
 @userplot GroupedHist
 
-PlotsBase.group_as_matrix(g::GroupedHist) = true
+PlotsBase.group_as_matrix(g::GroupedHist) = true  # COV_EXCL_LINE
 
 @recipe function f(p::GroupedHist)
     _, v = grouped_xy(p.args...)
@@ -269,7 +272,7 @@ function linbin(X, gpoints; t_run = true)
         end
 
         if !t_run
-            lt < 1 && (gcnts[1] += 1)
+            li < 1 && (gcnts[1] += 1)
             li ≥ M && (gcnts[M] += 1)
         end
     end

@@ -59,6 +59,18 @@ end
     end
     @test plot(1:5, showaxis = :y)[1][:yaxis][:showaxis]
     @test !plot(1:5, showaxis = :y)[1][:xaxis][:showaxis]
+    # `grid` and `showaxis` take the same values
+    for (value, x, y) in ((:yes, true, true), (:show, true, true), ("y", false, true), (:hide, false, false))
+        sp = plot(1:5; grid = value, showaxis = value)[1]
+        @test sp[:xaxis][:grid] == sp[:xaxis][:showaxis] == x
+        @test sp[:yaxis][:grid] == sp[:yaxis][:showaxis] == y
+        @test sp[:xaxis][:guide] == ""
+    end
+    for (value, shown) in ((:yes, true), (:hide, false), ("no", false), (:x, true), (:y, false))
+        @test plot(1:5, xshowaxis = value)[1][:xaxis][:showaxis] ≡ shown
+    end
+    pl = plot(rand(5, 2); layout = 2, xshowaxis = [:yes :hide])
+    @test [sp[:xaxis][:showaxis] for sp in pl.subplots] == [true, false]
 end
 
 @testset "Magic axis" begin
@@ -113,11 +125,23 @@ end
     amin, amax = PlotsBase.xlims(pl)
     @test amin ≤ -π && amax ≥ π
 
+    for kw in ((;), (; xscale = :log10), (; xlims = (0, 1)))
+        pl = plot(1:100; xticks = 1, kw...)
+        ticks, labels = PlotsBase.get_ticks(pl[1], :x)
+        amin, amax = PlotsBase.axis_limits(pl[1], :x)
+        @test length(ticks) == length(labels) == 1 && amin ≤ only(ticks) ≤ amax
+        @test (amin, amax) == PlotsBase.axis_limits(plot(1:100; kw...)[1], :x)
+    end
+    @test isempty(first(PlotsBase.get_ticks(plot(1:3; xticks = -1)[1], :x)))
+    @test length(first(PlotsBase.get_colorbar_ticks(heatmap(rand(3, 3); colorbar_ticks = 1)[1]))) == 1
+
     # discrete axes index the categories instead (and must not swap ticks and labels)
     pl = plot('A':'M', 1:13; xticks = 3)
     ticks, labels = PlotsBase.get_ticks(pl[1], :x)
     @test ticks isa AbstractVector{<:Real}
     @test labels == ["A", "G", "M"]
+    @test last(PlotsBase.get_ticks(plot('A':'M', 1:13; xticks = 1)[1], :x)) == ["G"]
+    @test isempty(last(PlotsBase.get_ticks(bar(["a", "b"], 1:2; xticks = -1)[1], :x)))
 end
 
 @testset "Ticks getter functions" begin
@@ -324,6 +348,23 @@ end
     # neither y axis repeats its ticks on the side of the other, the x axis still does
     @test nticks(pl[1], :y) == nticks(pl[2], :y) < nticks(single[1], :y) / 2
     @test nticks(pl[1], :x) == nticks(single[1], :x)
+end
+
+@testset "Twins continue the color cycle of their subplot (#2417)" begin
+    indices(sp) = map(s -> s[:series_index], sp.series_list)
+    pl = plot(1:3; palette = :Set1_3)
+    plot!(twinx(pl), 3:-1:1)
+    plot!(pl[1], 1:3; primary = false)
+    plot!(pl[1], 1:3)
+    plot!(pl[2], 1:3; series_index = 1)
+    @test indices(pl[1]) == [1, 1, 3] && indices(pl[2]) == [2, 1]
+    @test pl[2][1][:seriescolor] == RGBA{Float64}(pl[1][:color_palette][2])
+    pl = plot(plot(1:3), plot(1:3))
+    plot!(pl[1], 1:3)
+    plot!(twinx(pl[2]), 1:3)
+    plot!(pl; inset = (1, bbox(0.1, 0.1, 0.3, 0.3)), subplot = 4)
+    plot!(pl[4], 1:3)
+    @test indices(pl[3]) == [2] && indices(pl[4]) == [1]
 end
 
 @testset "GR twins keep the plot area of their subplot (#5763)" begin
@@ -692,6 +733,26 @@ end
     @test all(≤(3.0e-16) ∘ abs, ticks)
 end
 
+@testset "tick labels follow the backend of their plot (#6119)" begin
+    labels(pl) = PlotsBase.get_ticks(pl[1], :y)[2]
+    pl = with(() -> plot(1.0e-5 .* [1, -2, 3]; ylims = (-3.0e-5, 3.0e-5)), :gr)
+    gr_labels = with(() -> labels(pl), :gr)
+    @test any(contains("^{"), gr_labels)
+    @test with(() -> labels(pl), :plotly) == gr_labels
+    latex(be) = with(() -> labels(plot([1, 1.0e-4]; yscale = :log10, formatter = :latex)), be)
+    @test latex(:plotly) == latex(:gr) == ["\$10^{$e}\$" for e in -4:0]
+    ply = with(() -> plot(1.0e-5 .* [1, -2, 3]; ylims = (-3.0e-5, 3.0e-5)), :plotly)
+    @test with(() -> labels(ply), :gr) == with(() -> labels(ply), :plotly)
+    hm = with(() -> heatmap(1.0e-5 .* [1 2; 3 4]), :gr)
+    cbar_labels(pl) = PlotsBase.get_colorbar_ticks(pl[1])[2]
+    @test with(() -> cbar_labels(hm), :plotly) == with(() -> cbar_labels(hm), :gr)
+    if haskey(TEST_BACKENDS, :PGFPlotsX)
+        guide(pl) = PlotsBase.get_guide(pl[1][:yaxis])
+        pl = with(() -> plot([1, 2]u"m/s"; ylabel = "v"), :pgfplotsx)
+        @test with(() -> guide(pl), :gr) == with(() -> guide(pl), :pgfplotsx)
+    end
+end
+
 @testset "PythonPlot tick labels follow xrotation and yrotation (#2992, #3185)" begin
     haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
         pl = plot(1:3; xrotation = 90, yrotation = 45)
@@ -739,4 +800,43 @@ end
     @test lims(pl)[1] < 0
     plot!(pl; yscale = :log10)
     @test all(l -> isfinite(l) && l > 0, lims(pl))
+end
+
+@testset "axis shorthands for a rotation, a formatter and a guide, and scale_lims! of the current plot" begin
+    pl = plot(1:3; xaxis = (30, x -> "v$x", "the guide"))
+    @test pl[1][:xaxis][:rotation] == 30
+    @test pl[1][:xaxis][:formatter](1) == "v1"
+    @test pl[1][:xaxis][:guide] == "the guide"
+    plot(1:3)
+    PlotsBase.scale_lims!(1.1)
+    @test all(xlims(PlotsBase.current()) .≈ (0.834, 3.166))
+    @test_throws "Unsupported type for extra keyword arguments" plot(1:3; extra_kwargs = 1)
+    # a heatmap of categories places them on the z axis
+    sp = heatmap(["a" "b"; "b" "c"])[1]
+    @test sp[1][:z].surf == [0.5 1.5; 1.5 2.5] && sp[:zaxis][:discrete_values] == ["a", "b", "c"]
+end
+
+@testset "ticks given as categories go at their positions (#3548)" begin
+    s = string.(2000:2010)
+    ticks(t) = (pl = plot(s, 1:11; xticks = t); PlotsBase.prepare_output(pl); PlotsBase.get_ticks(pl[1], pl[1][:xaxis]))
+    @test ticks(s[1:5:11]) == ([0.5, 5.5, 10.5], s[1:5:11])
+    @test ticks((s[1:5:11], ["a", "b", "c"])) == ([0.5, 5.5, 10.5], ["a", "b", "c"])
+    @test_throws ArgumentError ticks(["1999"])
+end
+
+@testset "reversed limits flip the axis (#3160)" begin
+    lf(pl, l) = (PlotsBase.axis_limits(pl[1], l), pl[1][Symbol(l, :axis)][:flip])
+    ref = plot(1:10; xlims = (1, 10), xflip = true)
+    for pl in (plot(1:10; xlims = (10, 1)), plot(1:10; xlims = [10, 1]), plot(1:10; xlims = (10, 1), xflip = true))
+        @test lf(pl, :x) == lf(ref, :x)
+    end
+    @test lf(plot(1:10, 1:10, 1:10; zlims = (10, 1)), :z) == ((1, 10), true)
+    pl = plot(1:10)
+    ylims!(pl, 8, 2)
+    @test lf(pl, :y) == ((2, 8), true)
+    pl = plot(rand(10, 2); layout = 2, xlims = [(10, 1) (1, 10)])
+    @test [sp[:xaxis][:flip] for sp in pl.subplots] == [true, false]
+    @test [PlotsBase.axis_limits(sp, :x) for sp in pl.subplots] == [(1, 10), (1, 10)]
+    @test !lf(plot(1:10; xlims = (5, -Inf)), :x)[2]
+    @test !lf(plot(1:10; xlims = (:auto, 5)), :x)[2]
 end

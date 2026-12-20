@@ -108,6 +108,9 @@ function _spread_per_point!(plotattributes, n, idx)
     return given
 end
 
+# a scatter series that draws only its series annotations
+_hide_markers!(plotattributes) = (plotattributes[:markersize] = plotattributes[:markerstrokewidth] = 0)
+
 @recipe function f(::Type{Val{:hline}}, x, y, z)  # COV_EXCL_LINE
     n = length(y)
     _spread_per_point!(plotattributes, n, repeat(1:n, inner = 3))
@@ -157,12 +160,12 @@ end
 
 # these draw at the positions they are given, so a lone number is a one element series
 for st in (:hline, :vline, :hspan, :vspan)
-    @eval RecipesPipeline.takes_positions(::Type{Val{Symbol($(string(st)))}}) = true
+    @eval RecipesPipeline.takes_positions(::Type{Val{Symbol($(string(st)))}}) = true  # COV_EXCL_LINE
 end
 
 # these read their data from `y` but draw it against the x axis
 for st in (:vline, :vspan, :histogram, :barhist, :stephist, :scatterhist)
-    @eval RecipesPipeline.treats_y_as_x(::Type{Val{Symbol($(string(st)))}}) = true
+    @eval RecipesPipeline.treats_y_as_x(::Type{Val{Symbol($(string(st)))}}) = true  # COV_EXCL_LINE
 end
 
 # ---------------------------------------------------------------------------
@@ -249,12 +252,16 @@ make_steps(t::Tuple, st, even) = Tuple(make_steps(ti, st, even) for ti in t)
     # handle fillrange
     plotattributes[:fillrange] = make_steps(plotattributes[:fillrange], :pre, false)
 
-    # the path comes first, so the secondary series for the markers takes its color
-    if plotattributes[:markershape] ≢ :none
+    # the path comes first, so the secondary series for the markers takes its color,
+    # it also takes the series annotations, which belong to the given points
+    if plotattributes[:markershape] ≢ :none || plotattributes[:series_annotations] ≢ nothing
         @series begin
+            legend_markershape := plotattributes[:markershape]
             markershape := :none
+            series_annotations := nothing
             ()
         end
+        plotattributes[:markershape] ≡ :none && _hide_markers!(plotattributes)
         seriestype := :scatter
         x := x
         y := y
@@ -277,12 +284,16 @@ end
     # handle fillrange
     plotattributes[:fillrange] = make_steps(plotattributes[:fillrange], :post, true)
 
-    # the path comes first, so the secondary series for the markers takes its color
-    if plotattributes[:markershape] ≢ :none
+    # the path comes first, so the secondary series for the markers takes its color,
+    # it also takes the series annotations, which belong to the given points
+    if plotattributes[:markershape] ≢ :none || plotattributes[:series_annotations] ≢ nothing
         @series begin
+            legend_markershape := plotattributes[:markershape]
             markershape := :none
+            series_annotations := nothing
             ()
         end
+        plotattributes[:markershape] ≡ :none && _hide_markers!(plotattributes)
         seriestype := :scatter
         x := x
         y := y
@@ -305,12 +316,16 @@ end
     # handle fillrange
     plotattributes[:fillrange] = make_steps(plotattributes[:fillrange], :post, false)
 
-    # the path comes first, so the secondary series for the markers takes its color
-    if plotattributes[:markershape] ≢ :none
+    # the path comes first, so the secondary series for the markers takes its color,
+    # it also takes the series annotations, which belong to the given points
+    if plotattributes[:markershape] ≢ :none || plotattributes[:series_annotations] ≢ nothing
         @series begin
+            legend_markershape := plotattributes[:markershape]
             markershape := :none
+            series_annotations := nothing
             ()
         end
+        plotattributes[:markershape] ≡ :none && _hide_markers!(plotattributes)
         seriestype := :scatter
         x := x
         y := y
@@ -408,7 +423,21 @@ end
             ()
         end
         markershape := :none
+    elseif plotattributes[:series_annotations] ≢ nothing
+        # the annotations belong to the tips
+        @series begin
+            _hide_markers!(plotattributes)
+            seriestype := :scatter
+            x := x
+            y := y
+            if z ≢ nothing
+                z := z
+            end
+            primary := false
+            ()
+        end
     end
+    series_annotations := nothing
     _spread_per_point!(plotattributes, n, repeat(1:n, inner = 3))
     ()
 end
@@ -591,7 +620,6 @@ end
         y_pts[inds] .= [ye[i], ye[i], ye[i + 1], ye[i + 1], ye[i]]
         fz[k] = z.surf[i, j]
     end
-    ensure_gradient!(plotattributes, :fillcolor, :fillalpha)
     fill_z := fz
     line_z := fz
     x := x_pts
@@ -604,13 +632,58 @@ end
 end
 @deps plots_heatmap shape
 
+# the hexagons of matplotlib's `hexbin`: a lattice of centers and another one shifted by half a bin,
+# each observation going to the nearest center
+@recipe function f(::Type{Val{:hexbin}}, x, y, z)  # COV_EXCL_LINE
+    xscale, yscale = _scale(plotattributes, :x), _scale(plotattributes, :y)
+    (fx, fy), (gx, gy) = RecipesPipeline.scale_func.((xscale, yscale)), RecipesPipeline.inverse_scale_func.((xscale, yscale))
+    bins, wts = plotattributes[:bins], plotattributes[:weights]
+    nx = bins isa Tuple ? first(bins) : bins ≡ :auto ? 100 : bins
+    ny = bins isa Tuple ? last(bins) : floor(Int, nx / √3)
+    inds = filter(i -> isfinite(fx(x[i])) && isfinite(fy(y[i])), eachindex(x, y))
+    u, v = fx.(x[inds]), fy.(y[inds])
+    (x0, x1), (y0, y1) = isempty(u) ? ((0.0, 1.0), (0.0, 1.0)) : (extrema(u), extrema(v))
+    x0 == x1 && ((x0, x1) = (x0 - 0.5, x1 + 0.5))
+    y0 == y1 && ((y0, y1) = (y0 - 0.5, y1 + 0.5))
+    x0, x1 = x0 - 1.0e-9(x1 - x0), x1 + 1.0e-9(x1 - x0)
+    dx, dy = (x1 - x0) / nx, (y1 - y0) / ny
+    c1, c2 = zeros(nx + 1, ny + 1), zeros(nx, ny)
+    for (k, i) in enumerate(inds)
+        p, q = (u[k] - x0) / dx, (v[k] - y0) / dy
+        p1, q1, p2, q2 = round(Int, p), round(Int, q), floor(Int, p), floor(Int, q)
+        w = wts ≡ nothing ? 1 : wts[i]
+        if (p - p1)^2 + 3(q - q1)^2 < (p - p2 - 0.5)^2 + 3(q - q2 - 0.5)^2
+            c1[p1 + 1, q1 + 1] += w
+        else
+            c2[p2 + 1, q2 + 1] += w
+        end
+    end
+    hx, hy = dx * [0.5, 0.5, 0, -0.5, -0.5, 0, 0.5], dy / 3 * [-0.5, 0.5, 1, 0.5, -0.5, -1, -0.5]
+    xs, ys, fz = Float64[], Float64[], Float64[]
+    for (c, o) in ((c1, 0), (c2, 0.5)), I in CartesianIndices(c)
+        iszero(c[I]) && !plotattributes[:show_empty_bins] && continue
+        push!(append!(xs, gx.(x0 + (I[1] - 1 + o) * dx .+ hx)), NaN)
+        push!(append!(ys, gy.(y0 + (I[2] - 1 + o) * dy .+ hy)), NaN)
+        push!(fz, c[I])
+    end
+    fill_z := fz
+    line_z := fz
+    x := xs
+    y := ys
+    z := nothing
+    seriestype := :shape
+    label := ""
+    ()
+end
+@deps hexbin shape
+
 @specialize
 
-is_3d(::Type{Val{:plots_heatmap}}) = true
-RecipesPipeline.is_surface(::Type{Val{:plots_heatmap}}) = true
-RecipesPipeline.is_surface(::Type{Val{:hexbin}}) = true
+RecipesPipeline.is3d(::Type{Val{:plots_heatmap}}) = true  # COV_EXCL_LINE
+RecipesPipeline.is_surface(::Type{Val{:plots_heatmap}}) = true  # COV_EXCL_LINE
+RecipesPipeline.is_surface(::Type{Val{:hexbin}}) = true  # COV_EXCL_LINE
 # so that a matrix from a user recipe with `seriestype := :spy` is wrapped in a Surface
-RecipesPipeline.is_surface(::Type{Val{:spy}}) = true
+RecipesPipeline.is_surface(::Type{Val{:spy}}) = true  # COV_EXCL_LINE
 # ---------------------------------------------------------------------------
 # Histograms
 
@@ -889,20 +962,25 @@ end
 
 @nospecialize
 
+_series_hist(plotattributes, y) = _make_hist(
+    tuple(y),
+    plotattributes[:bins],
+    normed = plotattributes[:normalize],
+    weights = plotattributes[:weights],
+    scales = (_scale(plotattributes, :x),),
+)
+
 @recipe function f(::Type{Val{:histogram}}, x, y, z)  # COV_EXCL_LINE
-    seriestype := length(y) > 1.0e6 ? :stephist : :barhist
+    h = _series_hist(plotattributes, y)
+    x := h.edges[1]
+    y := h.weights
+    seriestype := length(h.weights) > 400 ? :stepbins : :barbins  # too many bars to tell apart
     ()
 end
-@deps histogram barhist
+@deps histogram barbins
 
 @recipe function f(::Type{Val{:barhist}}, x, y, z)  # COV_EXCL_LINE
-    h = _make_hist(
-        tuple(y),
-        plotattributes[:bins],
-        normed = plotattributes[:normalize],
-        weights = plotattributes[:weights],
-        scales = (_scale(plotattributes, :x),),
-    )
+    h = _series_hist(plotattributes, y)
     x := h.edges[1]
     y := h.weights
     seriestype := :barbins
@@ -911,13 +989,7 @@ end
 @deps barhist barbins
 
 @recipe function f(::Type{Val{:stephist}}, x, y, z)  # COV_EXCL_LINE
-    h = _make_hist(
-        tuple(y),
-        plotattributes[:bins],
-        normed = plotattributes[:normalize],
-        weights = plotattributes[:weights],
-        scales = (_scale(plotattributes, :x),),
-    )
+    h = _series_hist(plotattributes, y)
     x := h.edges[1]
     y := h.weights
     seriestype := :stepbins
@@ -1073,7 +1145,7 @@ end
     θ = 0
     colors = plotattributes[:seriescolor]
     for i in eachindex(y)
-        θ_new = θ + 2π * y[i] / s
+        θ_new = iszero(s) ? θ : θ + 2π * y[i] / s
         coords = [(0.0, 0.0); partialcircle(θ, θ_new, 50)]
         @series begin
             seriescolor := _cycle(colors, i)
@@ -1104,8 +1176,8 @@ end
 # ---------------------------------------------------------------------------
 # shape 3d: each polygon is filled as a mesh of triangles and outlined
 
-RecipesPipeline.is3d(::Type{Val{:shape3d}}) = true
-RecipesPipeline.needs_3d_axes(::Type{Val{:shape3d}}) = true
+RecipesPipeline.is3d(::Type{Val{:shape3d}}) = true  # COV_EXCL_LINE
+RecipesPipeline.needs_3d_axes(::Type{Val{:shape3d}}) = true  # COV_EXCL_LINE
 
 # ear clipping, in the plane of the polygon seen along the axis its normal is closest to
 function polygon_triangles(x, y, z)
@@ -1316,7 +1388,8 @@ Commons.@attributes function error_style!(plotattributes::AKW)
 end
 
 # if we're passed a tuple of vectors, convert to a vector of tuples
-error_zipit(ebar) = istuple(ebar) ? collect(zip(ebar...)) : ebar
+# a number in the tuple stands for every point, where `zip` stopped at it after one
+error_zipit(ebar) = istuple(ebar) ? tuple.(ebar...) : ebar
 
 error_tuple(x) = x, x
 error_tuple(x::Tuple) = x
@@ -1404,6 +1477,22 @@ end
 end
 @deps zerror path
 
+# the line of `smooth`, a linear fit on the scales of the axes, so it is drawn straight
+@recipe function f(::Type{Val{:smooth}}, x, y, z)  # COV_EXCL_LINE
+    z ≡ nothing || throw(ArgumentError("`smooth` fits a line to 2d data only"))
+    sp = plotattributes[:subplot]
+    (fx, ix), (fy, iy) = map(l -> scale_inverse_scale_func(sp[get_attr_symbol(l, :axis)][:scale])[1:2], (:x, :y))
+    sx, sy = fx.(x), fy.(y)
+    ok = isfinite.(sx) .& isfinite.(sy)
+    β, α = [sx[ok] ones(count(ok))] \ sy[ok]
+    ends = collect(extrema(sx[ok]))
+    seriestype := :path
+    x := ix.(ends)
+    y := iy.(β .* ends .+ α)
+    ()
+end
+@deps smooth path
+
 @specialize
 
 # TODO: move quiver to PlotRecipes
@@ -1473,52 +1562,13 @@ function quiver_using_arrows(plotattributes::AKW)
     # KW[plotattributes]
 end
 
-# function apply_series_recipe(plotattributes::AKW, ::Type{Val{:quiver}})
-function quiver_using_hack(plotattributes::AKW)
-    is_explicit(plotattributes, :label) || (plotattributes[:label] = "")
-    plotattributes[:seriestype] = :shape
-
-    velocity = error_zipit(plotattributes[:quiver])
-    xorig, yorig = plotattributes[:x], plotattributes[:y]
-
-    # for each point, we create an arrow of velocity vi, translated to the x/y coordinates
-    pts = P2[]
-    for i in 1:max(length(xorig), length(yorig))
-
-        # get the starting position
-        xi = _cycle(xorig, i)
-        yi = _cycle(yorig, i)
-        p = P2((xi, yi))
-
-        v = P2(_quiver_vector(_cycle(velocity, i), xi, yi))
-
-        dist = norm(v)
-        arrow_h = 0.1dist          # height of arrowhead
-        arrow_w = 0.5arrow_h       # halfwidth of arrowhead
-        U1 = v ./ dist             # vector of arrowhead height
-        U2 = P2((-U1[2], U1[1]))   # vector of arrowhead halfwidth
-        U1 = U1 .* arrow_h
-        U2 = U2 .* arrow_w
-
-        ppv = p .+ v
-        nanappend!(pts, P2[p, ppv .- U1, ppv .- U1 .+ U2, ppv, ppv .- U1 .- U2, ppv .- U1])
-    end
-
-    return plotattributes[:x], plotattributes[:y] = RecipesPipeline.unzip(pts[2:end])
-end
-
-# function apply_series_recipe(plotattributes::AKW, ::Type{Val{:quiver}})
 @recipe function f(::Type{Val{:quiver}}, x, y, z)  # COV_EXCL_LINE
     @nospecialize
     quiver_field!(plotattributes)
-    if :arrow in supported_attrs()
-        quiver_using_arrows(plotattributes)
-    else
-        quiver_using_hack(plotattributes)
-    end
+    quiver_using_arrows(plotattributes)
     ()
 end
-@deps quiver shape path
+@deps quiver path
 
 struct VectorField
     f::Function
@@ -1688,9 +1738,9 @@ end
 
 @nospecialize
 
-@recipe f(x::AVec, ohlc::AVec{NTuple{N, <:Number}}) where {N} = x, map(t -> OHLC(t...), ohlc)
+@recipe f(x::AVec, ohlc::AVec{<:NTuple{4, Number}}) = x, map(t -> OHLC(t...), ohlc)
 
-@recipe f(xyuv::AVec{NTuple}) =
+@recipe f(xyuv::AVec{<:NTuple}) =
     get(plotattributes, :seriestype, :path) ≡ :ohlc ? map(t -> OHLC(t...), xyuv) :
     RecipesPipeline.unzip(xyuv)
 
@@ -1806,6 +1856,10 @@ abline!(args...; kw...) = abline!(current(), args...; kw...)
 @recipe function f(A::AbstractVecOrMat{Complex{T}}) where {T <: Number}  # COV_EXCL_LINE
     xguide --> "Re(x)"
     yguide --> "Im(x)"
+    # a histogram of complex numbers counts them over the complex plane
+    if get(plotattributes, :seriestype, :path) in (:histogram, :barhist, :stephist)
+        seriestype := :histogram2d
+    end
     real.(A), imag.(A)
 end
 

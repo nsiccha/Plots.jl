@@ -345,7 +345,7 @@ function link_axes!(axes::Axis...)
     a1 = axes[1]
     for i in 2:length(axes)
         a2 = axes[i]
-        a1[:unit] ≡ a2[:unit] ||
+        a1[:unit] == a2[:unit] ||
             error("Cannot link axes with different units: $(a1[:unit]) and $(a2[:unit])")
         expand_extrema!(a1, Axes.ignorenan_extrema(a2))
         for k in (:extrema, :discrete_values, :continuous_values, :discrete_map)
@@ -382,7 +382,7 @@ function link_axes!(a::AbstractArray{AbstractLayout}, axissym::Symbol)
 end
 
 # don't do anything for most layout types
-function link_axes!(l::AbstractLayout, link::Symbol) end
+function link_axes!(l::AbstractLayout, link::Symbol) end  # COV_EXCL_LINE
 
 # process a GridLayout, recursively linking axes according to the link symbol
 function link_axes!(layout::GridLayout, link::Symbol)
@@ -435,6 +435,7 @@ function twin(sp, letter)
     oax[:grid] = false
     oax[:mirror] = true
     twin_sp[:background_color_inside] = RGBA{Float64}(0, 0, 0, 0)
+    twin_sp[:color_palette] = sp[:color_palette]
     link_axes!(sp[get_attr_symbol(letter, :axis)], tax)
     return twin_sp
 end

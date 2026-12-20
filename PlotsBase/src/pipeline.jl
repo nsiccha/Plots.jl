@@ -61,6 +61,8 @@ function RecipesPipeline.process_userrecipe!(plt::Plot, kw_list, kw)
     # add the plot index
     plt.n += 1
     kw[:series_plotindex] = plt.n
+    # the place of the series in its call, as `series_idx` gives it, for the series recipes
+    kw[:series_callindex] = plt.n - (isempty(kw_list) ? plt.n : kw_list[1][:series_plotindex]) + 1
 
     push!(kw_list, kw)
     _add_errorbar_kw(kw_list, kw)
@@ -124,22 +126,17 @@ function _add_errorbar_kw(kw_list::Vector{KW}, kw::AKW)
 end
 
 function _add_smooth_kw(kw_list::Vector{KW}, kw::AKW)
-    # handle smoothing by adding a new series
+    # handle smoothing by adding a new series, fitted by its recipe once its axes are known
     return if slice_arg(get(kw, :smooth, false), series_idx(kw_list, kw))
-        x, y = kw[:x], kw[:y]
-        β, α = convert(Matrix{Float64}, [x ones(length(x))]) \ convert(Vector{Float64}, y)
-        sx = [ignorenan_minimum(x), ignorenan_maximum(x)]
-        sy = β .* sx .+ α
         push!(
             kw_list,
             merge(
                 copy(kw),
                 KW(
-                    :seriestype => :path,
-                    :x => sx,
-                    :y => sy,
+                    :seriestype => :smooth,
                     :fillrange => nothing,
                     :marker_z => nothing,
+                    :markershape => :none,
                     :label => "",
                     :primary => false,
                 ),
@@ -162,7 +159,23 @@ function RecipesPipeline.plot_setup!(plt::Plot, plotattributes, kw_list)
     return nothing
 end
 
+# the data of a series pair up point by point, but for bars, whose `x` can be their edges, and for the series types
+# of recipes, which give their data their own meaning, as a boxplot of one category for many values
+function _check_data_lengths(kw)
+    x, y, z = map(k -> get(kw, k, nothing), (:x, :y, :z))
+    # a matrix `z` has `x` and `y` along its sides
+    x isa AbstractVector && y isa AbstractVector && z isa Union{Nothing, AbstractVector} || return
+    st = get(kw, :seriestype, :path)
+    get(Commons._typeAliases, st, st) in Commons._all_seriestypes || return
+    n = length(y)
+    length(x) == n || length(x) == n + 1 && st in (:bar, :barbins, :stepbins, :scatterbins) ||
+        throw(ArgumentError("`x` has $(length(x)) values and `y` has $n"))
+    z ≡ nothing || length(z) == n || throw(ArgumentError("`z` has $(length(z)) values and `y` has $n"))
+    return
+end
+
 function RecipesPipeline.process_sliced_series_attributes!(::Plot, kw_list)
+    foreach(_check_data_lengths, kw_list)
     # determine global extrema
     xe = ye = ze = NaN, NaN
     for kw in kw_list
@@ -198,6 +211,12 @@ function RecipesPipeline.process_sliced_series_attributes!(::Plot, kw_list)
             throw(ArgumentError("`marker_z` has $(length(mz)) values for $(length(y)) points"))
         end
 
+        # a missing bound leaves a gap in the fill, as a missing point does in the line
+        nan_missing(v) = v isa AbstractArray && Missing <: eltype(v) ? map(x -> ismissing(x) ? NaN : float(x), v) : v
+        for k in (:ribbon, :fillrange)
+            (v = get(kw, k, nothing)) ≡ nothing && continue
+            kw[k] = v isa Union{Tuple, AVec{<:AVec}} ? map(nan_missing, v) : nan_missing(v)
+        end
         rib = get(kw, :ribbon, default(:ribbon))
         fr = get(kw, :fillrange, default(:fillrange))
         if fr isa Union{Dates.TimeType, AbstractArray{<:Dates.TimeType}}
@@ -229,6 +248,11 @@ function _plot_setup(plt::Plot, plotattributes::AKW, kw_list::Vector{KW})
     if !plt.init
         plt.o = Base.invokelatest(_create_backend_figure, plt)
 
+        # a grid size with a `:` fits the series in as many rows or columns as needed
+        if (l = plt.attr[:layout]) isa NTuple{2, Union{Integer, Colon}} && any(x -> x isa Colon, l)
+            n = count(kw -> get(kw, :primary, true) ≢ false, kw_list)
+            plt.attr[:layout] = (n, map(x -> x isa Colon ? -1 : x, l)...)
+        end
         # create the layout and subplots from the inputs
         plt.layout, plt.subplots, plt.spmap = build_layout(plt.attr)
         for (idx, sp) in enumerate(plt.subplots)

@@ -29,6 +29,28 @@ foo = Foo(x, sin.(x))
             markershape = :diamond,
         )[1][1][:markershape]
     ) ≡ :diamond
+
+    # a stroke or a brush sets each attribute it holds
+    s = plot(1:3; line = stroke(3, :red, 0.5, :dash), fill = brush(1, :blue, 0.3))[1][1]
+    @test (s[:linewidth], s[:linecolor], s[:linealpha], s[:linestyle]) == (3, plot_color(:red), 0.5, :dash)
+    @test (s[:fillrange], s[:fillcolor], s[:fillalpha]) == (1, plot_color(:blue), 0.3)
+    @test plot(1:3; line = brush(2, :blue, 0.4))[1][1][:fillalpha] == 0.4
+    s = plot(1:3; marker = (stroke(2, :green, 0.4, :dot), brush(7, :red, 0.6)))[1][1]
+    @test (s[:markerstrokewidth], s[:markerstrokealpha], s[:markerstrokestyle]) == (2, 0.4, :dot)
+    @test (s[:markersize], s[:markercolor], s[:markeralpha]) == (7, plot_color(:red), 0.6)
+    ax = plot(1:3; grid = stroke(2, :red, 0.3, :dot), minorgrid = (:dash, 0.4, 3, :blue))[1][:xaxis]
+    @test (ax[:gridlinewidth], ax[:foreground_color_grid], ax[:gridalpha], ax[:gridstyle]) == (2, plot_color(:red), 0.3, :dot)
+    @test (ax[:minorgrid], ax[:minorgridstyle], ax[:minorgridalpha], ax[:minorgridlinewidth]) == (true, :dash, 0.4, 3)
+    @test ax[:foreground_color_minor_grid] == plot_color(:blue)
+    ax = plot(1:3; minorgrid = stroke(2, :red, 0.3, :dot))[1][:xaxis]
+    @test (ax[:minorgrid], ax[:minorgridlinewidth], ax[:minorgridalpha], ax[:minorgridstyle]) == (true, 2, 0.3, :dot)
+    sp = plot(1:3; titlefont = (:left, :top, 12, 45.0, :red, "Helvetica"))[1]
+    @test (sp[:title_font_halign], sp[:title_font_valign], sp[:title_font_size]) == (:left, :top, 12)
+    @test (sp[:title_font_rotation], plot_color(sp[:title_font_color]), sp[:title_font_family]) == (45.0, plot_color(:red), "Helvetica")
+    sp = plot(1:3; titlefont = (:center, RGB(0, 0, 1)))[1]
+    @test (sp[:title_font_halign], sp[:title_font_valign], sp[:title_font_color]) == (:hcenter, :vcenter, RGB(0, 0, 1))
+    @test_logs (:warn, r"Skipped font arg") plot(1:3; titlefont = [1])
+    @test_logs (:warn, "Skipped minorgrid arg foo.") plot(1:3; minorgrid = :foo)
 end
 
 @testset "Subplot Attributes" begin
@@ -149,9 +171,9 @@ end
 
 @testset "warn_on_unsupported" begin
     # given to a plot, it holds for its series too
-    delete!(get!(Set{Symbol}, PlotsBase._already_warned, :gr), :markerstrokestyle)
-    @test_logs plot(1:2, markerstrokestyle = :dash, warn_on_unsupported = false)
-    @test_logs (:warn, r"markerstrokestyle not supported") plot(1:2, markerstrokestyle = :dash)
+    delete!(get!(Set{Symbol}, PlotsBase._already_warned, :gr), :hover)
+    @test_logs plot(1:2, hover = ["a", "b"], warn_on_unsupported = false)
+    @test_logs (:warn, r"hover not supported") plot(1:2, hover = ["a", "b"])
 end
 
 @testset "unknown keyword starting with an axis letter" begin
@@ -235,4 +257,19 @@ end
     @test scatter(1:3, 4:6; marker_z = 1:3)[1][1][:marker_z] == 1:3
     pl = scatter(1:3, [4, 6, 5]; marker_z = 1:3, smooth = true)
     @test pl[1][2][:marker_z] ≡ nothing
+    @test pl[1][2][:markershape] ≡ :none
+end
+
+@testset "line, fill and legend shorthands" begin
+    @test plot(1:3; line = arrow())[1][1][:arrow] isa PlotsBase.Arrow
+    @test plot(1:3; line = :arrow)[1][1][:arrow] isa PlotsBase.Arrow
+    @test plot(1:3; line = (:auto, 2))[1][1][:linewidth] == 2
+    @test plot(1:3; fill = sin)[1][1][:fillrange] ≈ sin.(1:3)
+    @test plot(1:3; fill = (0, 0.3))[1][1][:fillalpha] == 0.3
+    @test plot(1:3; legend = :yes)[1][:legend_position] ≡ :best
+    @test plot(1:3; legend = (:yes, :no))[1][:legend_position] == (:best, :none)
+    @test scatter(1:3; marker_z = 1:3, markercolor = palette(:tab10), markeralpha = 0.5)[1][1][:markercolor] isa
+        PlotsBase.PlotUtils.CategoricalColorGradient
+    @test_throws "unsupported symbol foo" plot(1:3; label = :foo)
+    @test_throws "Unknown key" default(:foo_unknown_key, 1)
 end

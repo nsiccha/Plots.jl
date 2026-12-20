@@ -96,6 +96,10 @@ const _unicodeplots_markers = [
     :+,
     :x,
 ]
+# UnicodePlots has no custom markers
+up_marker(::Shape) = :circle  # COV_EXCL_LINE
+up_marker(m::AVec) = map(up_marker, m)
+up_marker(m) = m
 const _unicodeplots_scales = [:identity, :ln, :log2, :log10]
 _up_scale(axis) = axis[:scale] ∈ _unicodeplots_scales ? axis[:scale] : :identity
 
@@ -111,7 +115,7 @@ const _canvas_map = (
     dot = UnicodePlots.DotCanvas,
 )
 
-PlotsBase.should_warn_on_unsupported(::UnicodePlotsBackend) = false
+PlotsBase.should_warn_on_unsupported(::UnicodePlotsBackend) = false  # COV_EXCL_LINE
 
 function PlotsBase._before_layout_calcs(plt::Plot{UnicodePlotsBackend})
     plt.o = UnicodePlots.Plot[]
@@ -228,7 +232,8 @@ function PlotsBase._before_layout_calcs(plt::Plot{UnicodePlotsBackend})
         end
 
         for ann in sp[:annotations]
-            x, y, val = locate_annotation(sp, ann...)
+            pos..., val = locate_annotation(sp, ann...)
+            x, y = length(pos) == 3 ? up_project(o, pos...) : pos
             o = UnicodePlots.annotate!(
                 o,
                 x,
@@ -248,7 +253,10 @@ end
 up_color(col::UnicodePlots.UserColorType) = col
 up_color(col::RGBA) =
     (c = convert(ARGB32, col); map(Int, (red(c).i, green(c).i, blue(c).i)))
-up_color(::Any) = :auto
+up_color(::Any) = :auto  # COV_EXCL_LINE
+
+# the position on the canvas of a point of a 3d plot
+up_project(o, x, y, z) = only.(UnicodePlots.transform(o.projection, x, y, z))
 
 function up_cmap(series)
     cg = get_colorgradient(series)
@@ -278,7 +286,16 @@ function addUnicodeSeries!(
         series[:x], series[:y]
     end
 
-    (ispolar(sp) || ispolar(series)) && return UnicodePlots.polarplot(x, y)
+    if ispolar(sp)
+        pkw = (;
+            rlim = (0, axis_limits(sp, :y)[2]),
+            scatter = st ≡ :scatter,
+            color = up_color(get_linecolor(series, 1)),
+            name = addlegend ? series[:label] : "",
+        )
+        series ≡ first(series_list(sp)) || return UnicodePlots.polarplot!(up, x, y; pkw...)
+        return UnicodePlots.polarplot(x, y; kw.title, kw.width, kw.height, kw.compact, pkw...)
+    end
 
     # special handling (src/interface)
     fix_ar = get(se_kw, :fix_ar, true)
@@ -292,7 +309,7 @@ function addUnicodeSeries!(
         colormap = get(se_kw, :colormap, :none)
         kw = (
             kw...,
-            zlabel = sp[:colorbar_title],
+            zlabel = texmath2unicode(string(sp[:colorbar_title])),
             colormap = colormap ≡ :none ? up_cmap(series) : colormap,
             colorbar = hascolorbar(sp),
         )
@@ -314,7 +331,7 @@ function addUnicodeSeries!(
         zscale = get(se_kw, :zscale, :aspect)
         kw = (
             kw...,
-            zlabel = sp[:colorbar_title],
+            zlabel = texmath2unicode(string(sp[:colorbar_title])),
             color = st ≡ :wireframe ? up_color(get_linecolor(series, 1)) : nothing,
             colormap = colormap ≡ :none ? up_cmap(series) : colormap,
             colorbar = hascolorbar(sp),
@@ -339,7 +356,7 @@ function addUnicodeSeries!(
     elseif st in (:scatter, :scatter3d) || series[:markershape] ≢ :none
         func = UnicodePlots.scatterplot!
         # UnicodePlots scatters 3d data as pixels only
-        series_kw = (; marker = plot_3d ? :pixel : series[:markershape])
+        series_kw = (; marker = plot_3d ? :pixel : up_marker(series[:markershape]))
     else
         throw(ArgumentError("PlotsBase(UnicodePlots): series type $st not supported"))
     end
@@ -364,7 +381,8 @@ function addUnicodeSeries!(
         )
     end
 
-    for (xi, yi, str, fnt) in EachAnn(series[:series_annotations], x, y)
+    for (i, (xi, yi, str, fnt)) in enumerate(EachAnn(series[:series_annotations], x, y))
+        plot_3d && series[:z] isa AVec && ((xi, yi) = up_project(up, xi, yi, _cycle(series[:z], i)))
         up = UnicodePlots.annotate!(
             up,
             xi,

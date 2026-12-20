@@ -16,13 +16,9 @@ mutable struct Segments{T}
     pts::Vector{T}
 end
 
-# Segments() = Segments{Float64}(zeros(0))
-
 Segments() = Segments(Float64)
 Segments(::Type{T}) where {T} = Segments(T[])
 Segments(p::Int) = Segments(NTuple{p, Float64}[])
-
-# Segments() = Segments(zeros(0))
 
 to_nan(::Type{Float64}) = NaN
 to_nan(::Type{NTuple{2, Float64}}) = (NaN, NaN)
@@ -55,7 +51,7 @@ float_extended_type(x::AbstractArray{Real}) = Float64
 function _update_series_attributes!(plotattributes::AKW, plt::Plot, sp::Subplot)
     pkg = plt.backend
     globalIndex = plotattributes[:series_plotindex]
-    plotIndex = Commons._series_index(plotattributes, sp)
+    plotIndex = Commons._series_index(plotattributes, sp, twins(sp))
 
     Commons.aliases_and_autopick(
         plotattributes,
@@ -64,9 +60,10 @@ function _update_series_attributes!(plotattributes::AKW, plt::Plot, sp::Subplot)
         filter(s -> is_style_supported(pkg, s), Commons._all_styles),
         plotIndex,
     )
+    # Step paths keep their marker only in the legend. Resolve :auto with the same index as the scatter.
     Commons.aliases_and_autopick(
         plotattributes,
-        :markershape,
+        haskey(plotattributes, :legend_markershape) ? :legend_markershape : :markershape,
         Commons._marker_aliases,
         filter(m -> is_marker_supported(pkg, m), Commons._all_markers),
         plotIndex,
@@ -119,6 +116,12 @@ function _update_series_attributes!(plotattributes::AKW, plt::Plot, sp::Subplot)
         )
     end
 
+    # a `missing` value gets no color, as `NaN`
+    for k in (:marker_z, :line_z, :fill_z)
+        v = plotattributes[k]
+        v isa AbstractArray && Missing <: eltype(v) && (plotattributes[k] = map(z -> ismissing(z) ? NaN : float(z), v))
+    end
+
     # if marker_z, fill_z or line_z are set, ensure we have a gradient
     if plotattributes[:marker_z] ≢ nothing
         Commons.ensure_gradient!(plotattributes, :markercolor, :markeralpha)
@@ -138,8 +141,12 @@ function _update_series_attributes!(plotattributes::AKW, plt::Plot, sp::Subplot)
         end
     end
 
-    # set label
-    plotattributes[:label] = Commons.label_to_string.(plotattributes[:label], globalIndex)
+    # set label, but for the lines of a contour, which the colorbar stands for unless they are given one
+    plotattributes[:label] = if stype ≡ :contour && plotattributes[:label] ≡ :auto
+        ""
+    else
+        Commons.label_to_string.(plotattributes[:label], globalIndex)
+    end
 
     Commons._replace_linewidth(plotattributes)
     return plotattributes
@@ -310,11 +317,6 @@ function fakedata(rng::Random.AbstractRNG, sz...)
 end
 
 isijulia() = :IJulia in nameof.(collect(values(Base.loaded_modules)))
-isatom() = :Atom in nameof.(collect(values(Base.loaded_modules)))
-
-limsType(lims::Tuple{<:Real, <:Real}) = :limits
-limsType(lims::Symbol) = lims ≡ :auto ? :auto : :invalid
-limsType(lims) = :invalid
 
 isautop(sp::Subplot) = sp[:projection_type] ≡ :auto
 isortho(sp::Subplot) = sp[:projection_type] ∈ (:ortho, :orthographic)
@@ -325,29 +327,7 @@ recursive_merge(x::AbstractDict...) = merge(recursive_merge, x...)
 # if values are not AbstractDicts, take the last definition (as does merge)
 recursive_merge(x...) = x[end]
 
-nanpush!(a::AbstractVector, b) = (push!(a, NaN); push!(a, b); nothing)
 nanappend!(a::AbstractVector, b) = (push!(a, NaN); append!(a, b); nothing)
-
-function nansplit(v::AVec)
-    vs = Vector{eltype(v)}[]
-    while true
-        if (idx = findfirst(isnan, v)) ≡ nothing
-            # no nans
-            push!(vs, v)
-            break
-        elseif idx > 1
-            push!(vs, v[1:(idx - 1)])
-        end
-        v = v[(idx + 1):end]
-    end
-    return vs
-end
-
-function nanvcat(vs::AVec)
-    v_out = zeros(0)
-    foreach(v -> nanappend!(v_out, v), vs)
-    return v_out
-end
 
 # compute one side of a fill range from a ribbon
 function make_fillrange_side(y::AVec, rib)
@@ -455,6 +435,7 @@ function Commons.preprocess_attributes!(plotattributes::AKW)
     # handle axis args common to all axis
     args = wraptuple(RecipesPipeline.pop_kw!(plotattributes, :axis, ()))
     showarg = wraptuple(RecipesPipeline.pop_kw!(plotattributes, :showaxis, ()))
+    showarg = map(a -> a isa AbstractString ? Symbol(a) : a, showarg)  # a string would be taken for a guide
     for arg in wraptuple((args..., showarg...))
         for letter in (:x, :y, :z)
             process_axis_arg!(plotattributes, arg, letter)
@@ -469,6 +450,8 @@ function Commons.preprocess_attributes!(plotattributes::AKW)
                 process_axis_arg!(plotattributes, arg, letter)
             end
         end
+        ssym = get_attr_symbol(letter, :showaxis)
+        haskey(plotattributes, ssym) && (plotattributes[ssym] = Commons.showaxis.(plotattributes[ssym], letter))
     end
 
     # handle grid args common to all axes
@@ -883,7 +866,7 @@ end
 # plotly triangulates the points itself, the other backends need the triangles
 function mesh3d_check_connections(cns)
     cns ≡ nothing &&
-        throw(ArgumentError("`mesh3d` needs the triangles as `connections` with this backend, only plotly finds them"))
+        throw(ArgumentError("`mesh3d` needs the triangles as `connections` with this backend, only GR, PythonPlot and plotly find them"))
     return nothing
 end
 
@@ -971,8 +954,9 @@ function d_point(x, y, lim, scale)
     isnan(d) && return 0.0
     return d
 end
+# how much the points crowd each corner: bottomleft, bottomright, topleft, topright
 # Function barrier because lims are type-unstable
-function _guess_best_legend_position(xl, yl, plt, weight = 100)
+function _legend_corner_scores(xl, yl, plt, weight = 100)
     scale = (maximum(xl) - minimum(xl), maximum(yl) - minimum(yl))
     u = zeros(4)  # faster than tuple
     # quadrants where the points will be tested
@@ -999,6 +983,10 @@ function _guess_best_legend_position(xl, yl, plt, weight = 100)
             end
         end
     end
+    return u
+end
+
+function _best_legend_corner(u)
     # return in the preferred order in case of draws
     ibest = findmin(u)[2]
     u[ibest] ≈ u[4] && return :topright
@@ -1013,7 +1001,9 @@ the ranges, and places the legend at the corner where the maximum distance to th
 """
 function _guess_best_legend_position(lp::Symbol, plt)
     lp ≡ :best || return lp
-    return _guess_best_legend_position(xlims(plt), ylims(plt), plt)
+    # a legend shared by twins keeps clear of the points of all of them, each in its own limits
+    sps = plt isa Subplot ? legend_group(plt) : (plt,)
+    return _best_legend_corner(sum(sp -> _legend_corner_scores(xlims(sp), ylims(sp), sp), sps))
 end
 
 _generate_doclist(attributes) =

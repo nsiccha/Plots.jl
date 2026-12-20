@@ -44,6 +44,12 @@ end
         pl = bar(randn(10))
         @test show(io, pl) isa Nothing
 
+        # a `Shape` marker falls back to a circle
+        circles = sprint(show, MIME("text/plain"), scatter(1:3; markershape = :circle))
+        for m in (Shape([(0, 0), (1, 0), (0.5, 1)]), [Shape(:hexagon), :circle, :circle])
+            @test sprint(show, MIME("text/plain"), scatter(1:3; markershape = m)) == circles
+        end
+
         # a single color for the values
         for f in (contour, heatmap, wireframe)
             @test show(io, f(1:3, 1:3, [1 2 3; 4 5 6; 7 8 9]; color = :red)) isa Nothing
@@ -73,6 +79,12 @@ end
         pl = contour(1:3, 1:3, [1 2 3; 4 5 6; 7 8 9]; levels = [2, 5])
         @test (@test_logs (:warn, r"spread evenly") show(io, pl)) isa Nothing
 
+        # every series of a polar plot is drawn, with its label, in one frame
+        θ = range(0, 2π, 40)
+        pl = plot([θ θ], [fill(1, 40) fill(2, 40)]; proj = :polar, label = ["inner" "outer"], title = "ttl")
+        str = sprint(show, MIME("text/plain"), pl)
+        @test all(s -> occursin(s, str), ("inner", "outer", "ttl"))
+
         pl = plot(map(plot, 1:3)..., layout = (2, 2))
         @test show(io, pl) isa Nothing
 
@@ -97,6 +109,11 @@ end
         @test occursin("a&lt;b", html)
 
         @test show(io, scatter3d(1:5, 1:5, 1:5)) isa Nothing
+
+        # the canvas of a 3d plot spans the projected points, not the data
+        pl = scatter3d(11:13, 11:13, 11:13; series_annotations = ["ann1", "ann2", "ann3"], annotations = (11, 13, 12, "ann4"))
+        str = sprint(show, MIME("text/plain"), pl)
+        @test all(i -> occursin("ann$i", str), 1:4)
     end
 end
 
@@ -106,6 +123,7 @@ is_pkgeval() || @testset "PlotlyJS" begin
         @test backend() == PlotlyJSExt.PlotlyJSBackend()
         pl = plot(rand(10))
         @test pl isa Plot
+        @test PlotsBase.labelfunc(:log10, backend())(-2) == "10<sup>−2</sup>"
         # electron can take longer to start than `Blink` waits for it, the second time less
         try
             display(pl)
@@ -150,6 +168,56 @@ end
     end
 end
 
+@testset "GR fills an infinite fillrange to the edge of the plot area (#4075)" begin
+    with(:gr) do
+        function fill(fr)
+            pl = plot([1, 2], [1, 1]; fillrange = fr, ylims = (0, 2), fillcolor = :red, legend = false)
+            return match(r"<path[^>]*d=\"([^\"]*)\"[^>]*fill=\"#ff0000\"", sprint(show, MIME("image/svg+xml"), pl))[1]
+        end
+        @test fill(Inf) == fill(2)
+        @test fill(-Inf) == fill(0)
+    end
+end
+
+@testset "series annotations in shapes take the size of their text" begin
+    for be in (:gr, :pythonplot)
+        (be ≡ :gr || haskey(TEST_BACKENDS, :PythonPlot)) || continue
+        with(be) do
+            pl = scatter(1:3; series_annotations = (["a", "bb", "cccc"], Shape(:circle)))
+            @test sprint(show, MIME("image/png"), pl) isa String
+            @test pl[1][1][:markershape] isa Vector{Shape}
+            @test pl[1][1][:markersize][3] ≈ PlotsBase.to_pixels(first(PlotsBase.Annotations.text_size("cccc", 14)))
+        end
+    end
+end
+
+@testset "PythonPlot draws a surface colored by fill_z and a heatmap of categories" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        r = 1:5
+        pl = surface(r, r, (x, y) -> x + y; fill_z = [x for x in r, y in r])
+        show(IOBuffer(), MIME("image/png"), pl)
+        colors = PythonPlot.pyconvert(Matrix{Float64}, first(pl[1][1][:serieshandle]).get_facecolor())
+        @test size(colors, 1) == 16 && !allequal(eachrow(colors))
+        @test show(IOBuffer(), MIME("image/png"), heatmap(["a" "b"; "b" "c"])) ≡ nothing
+    end
+end
+
+@testset "PythonPlot draws a 3d inset with a colorbar" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        pl = plot(1:3; inset = PlotsBase.bbox(0.5, 0.1, 0.4, 0.4))
+        surface!(pl, rand(3, 3); subplot = 2)
+        @test sprint(show, MIME("image/png"), pl) isa String
+    end
+end
+
+@testset "PythonPlot draws a colorbar of a single value or of NaN" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        for pl in (contour(ones(3, 3)), heatmap(fill(NaN, 3, 3)), scatter(1:3; marker_z = fill(NaN, 3)))
+            @test sprint(show, MIME("image/png"), pl) isa String
+        end
+    end
+end
+
 @testset "GR fills a ribbon with a gap in two parts (#2923)" begin
     with(:gr) do
         svg = sprint(show, MIME("image/svg+xml"), plot(1:5, 1:5; ribbon = [1, 1, NaN, 1, 1], legend = false))
@@ -159,7 +227,7 @@ end
 
 @testset "GR takes the alpha of a marker color (#3144)" begin
     with(:gr) do
-        opacities(pl) = [m[1] for m in eachmatch(r"<circle[^>]* fill-opacity=\"([\d.]+)\"", sprint(show, MIME("image/svg+xml"), pl))]
+        opacities(pl) = [m[1] for m in eachmatch(r"<(?:circle|path)[^>]* fill=\"#ff0000\"[^>]* fill-opacity=\"([\d.]+)\"", sprint(show, MIME("image/svg+xml"), pl))]
         colors = [RGBA(1, 0, 0, 0), RGBA(1, 0, 0, 0.3), RGBA(1, 0, 0, 1)]
         @test opacities(scatter(1:3; color = colors, legend = false)) == ["0", "0.3", "1"]
         @test all(==("0.5"), opacities(scatter(1:3; color = colors, markeralpha = 0.5, legend = false)))
@@ -194,6 +262,75 @@ end
     end
 end
 
+@testset "GR guide and colorbar title distances" begin
+    with(:gr) do
+        mm = PlotsBase.mm
+        @test ismissing(default(:guide_distance))
+        @test PlotsBase.is_extra_kwarg_supported(backend(), :guide_distance)
+        svg(pl) = sprint(show, MIME("image/svg+xml"), pl)
+        extras(kw...) = Dict(:subplot => Dict(kw))
+        width(s) = parse(Float64, match(r"viewBox=\"0 0 ([\d.]+)", s)[1])
+        unit(s) = 600PlotsBase.px / mm / width(s)
+
+        function gaps(topright, mirror; kw...)
+            # A marker at the labeled corner gives the plot-area edge in SVG coordinates.
+            corner = topright ? 1 : 0
+            pl = scatter(
+                [corner], [corner]; lims = (0, 1), mirror,
+                xguide_position = topright ? :top : :bottom, yguide_position = topright ? :right : :left,
+                xlabel = "X", ylabel = "Y", xguide_font_color = :red, yguide_font_color = :blue,
+                size = (600, 400), legend = false, kw...
+            )
+            s = svg(pl)
+            x, y = parse.(Float64, match(r"<circle[^>]* cx=\"([\d.]+)\" cy=\"([\d.]+)\"", s).captures)
+            gy = parse(Float64, match(r"<path[^>]* d=\"M[\d.]+ ([\d.]+)[^>]* fill=\"#ff0000\"", s)[1])
+            gx = parse(Float64, match(r"<path[^>]* d=\"M([\d.]+) [\d.]+[^>]* fill=\"#0000ff\"", s)[1])
+            return (topright ? -unit(s) : unit(s)) .* [gy - y, x - gx]
+        end
+        shared = extras(:guide_distance => 12mm)
+        custom = extras(:guide_distance => 12mm, :xguide_distance => 18mm, :yguide_distance => 9mm)
+        for topright in (false, true)
+            # The guides may be on the opposite side from the tick labels.
+            base = gaps(topright, topright; extra_kwargs = shared)
+            for mirror in (false, true)
+                moved = gaps(topright, mirror; extra_kwargs = custom)
+                @test isapprox(moved - base, [6, -3]; atol = 0.15)
+            end
+        end
+        @test gaps(false, false; extra_kwargs = :subplot, guide_distance = 12mm) ==
+            gaps(false, false; extra_kwargs = shared)
+        @test gaps(false, false; extra_kwargs = extras(:guide_distance => :auto)) == gaps(false, false)
+
+        function colorbar_gap(distance, bar_width = 0.06)
+            s = svg(
+                scatter(
+                    1:3; marker_z = 1:3, legend = false, colorbar = true, size = (600, 400),
+                    colorbar_width = bar_width, colorbar_border_color = :cyan, colorbar_border_width = 1,
+                    colorbar_title = "I", colorbar_title_font_color = :magenta,
+                    extra_kwargs = extras(:colorbar_title_distance => distance),
+                )
+            )
+            border = match(r"<polyline[^>]*stroke:#00ffff[^>]* points=\"([^\"]+)", s)[1]
+            edge = maximum(parse(Float64, first(split(pt, ','))) for pt in split(border))
+            glyph = match(r"<path[^>]* d=\"([^\"]+)\"[^>]* fill=\"#ff00ff\"", s)[1]
+            xs = [parse(Float64, m[1]) for m in eachmatch(r"[ML]\s*([-\d.]+)", glyph)]
+            @test all(x -> 0 ≤ x ≤ width(s), xs)
+            return (minimum(xs) - edge) * unit(s)
+        end
+        near = colorbar_gap(0mm)
+        @test abs(near) < 2  # the glyph can have a small bearing from its anchor
+        @test isapprox(colorbar_gap(30mm, 0.12) - near, 30; atol = 0.15)
+        @test colorbar_gap(:auto) > 0
+        for (key, value) in (
+                (:guide_distance, -1mm), (:xguide_distance, Inf * mm),
+                (:yguide_distance, 1), (:colorbar_title_distance, :bad),
+            )
+            pl = scatter(1:3; marker_z = 1:3, xlabel = "x", ylabel = "y", colorbar_title = "I", extra_kwargs = extras(key => value))
+            @test_throws ArgumentError svg(pl)
+        end
+    end
+end
+
 @testset "GR arrows on flipped and log axes (#5744)" begin
     with(:gr) do
         function points(x; kw...)
@@ -210,6 +347,18 @@ end
         svg = sprint(show, MIME("image/svg+xml"), plot(plot(1:3), plot(3:-1:1); plot_title = "Main title"))
         # no glyph above the top of the canvas
         @test minimum(parse(Float64, m[1]) for m in eachmatch(r"[ML]\s*-?[\d.]+[ ,](-?[\d.]+)", svg)) ≥ 0
+    end
+end
+@testset "GR draws a formula in a font of string precision as outlines (#5208)" begin
+    with(:gr) do
+        svg(title) = sprint(show, MIME("image/svg+xml"), plot(1:3; title, title_font = (20, "times"), ticks = false))
+        @test !occursin("<image", svg(L"\alpha"))
+        @test occursin("<text", svg("plain"))  # other text keeps the font
+        # as does a character beyond latin-1 in pdf, such as the minus (#3004)
+        GRExt = Base.get_extension(PlotsBase, :GRExt)
+        needs(s; pdf = true) = (GRExt.gr_printing_pdf[] = pdf; ret = GRExt.gr_needs_outline(s, 0); GRExt.gr_printing_pdf[] = false; ret)
+        @test needs("−4") && !needs("−4"; pdf = false) && !needs("4")
+        @test !GRExt.gr_needs_outline("−4", 3)
     end
 end
 @testset "GR arrows on 3d paths (#4953)" begin
@@ -240,6 +389,55 @@ end
     end
 end
 
+@testset "GR shows step markers in the legend (#4928)" begin
+    with(:gr) do
+        for st in (:steppre, :stepmid, :steppost)
+            pl = plot(1:3, [1 3; 2 2; 3 1]; seriestype = st, marker = :auto, markercolor = :red, label = ["A" "B"])
+            svg = sprint(show, MIME("image/svg+xml"), pl)
+            # Each series has three observations and one legend marker, with no markers at the bends.
+            @test count(r"<circle[^>]* fill=\"#ff0000\"", svg) == 4
+            @test count(r"<path[^>]* fill=\"#ff0000\"", svg) == 4
+        end
+    end
+end
+
+@testset "GR sets the widths of the axis lines and ticks (#1099, #4261)" begin
+    with(:gr) do
+        widths(; kw...) = [parse(Float64, m[1]) for m in eachmatch(r"stroke=\"#ff0000\"[^>]* stroke-width=\"([\d.]+)\"", sprint(show, MIME("image/svg+xml"), plot(1:2; foreground_color_border = :red, foreground_color_axis = :red, kw...)))]
+        w = unique(widths())
+        @test unique(widths(border_width = 3, tick_line_width = 3)) ≈ 3w
+    end
+end
+
+@testset "GR sizes the legend markers by `legend_markersize` (#2655)" begin
+    with(:gr) do
+        radii(pl) = [parse(Float64, m[1]) for m in eachmatch(r"<circle[^>]* r=\"([\d.]+)\"", sprint(show, MIME("image/svg+xml"), pl))]
+        r = radii(scatter(1:2; markersize = 20, label = "a", legend_markersize = 20))
+        @test r[3] ≈ r[1] rtol = 0.05
+        @test last(radii(scatter(1:2; markersize = 20, label = "a"))) < r[3] / 2  # from the legend font by default
+        # a line caps the markers of its key unless their size is given
+        line(; kw...) = last(radii(plot(1:2; marker = :circle, markersize = 20, label = "a", kw...)))
+        @test line(legend_markersize = 20) ≈ r[3] && line() < r[3] / 2
+        # a size given keeps the stroke of the series
+        strokes = [parse(Float64, m[1]) for m in eachmatch(r"<circle[^>]* stroke-width=\"([\d.]+)\"", sprint(show, MIME("image/svg+xml"), scatter(1:2; markersize = 4, label = "a", legend_markersize = 20)))]
+        @test allequal(strokes)
+        # `:series` keeps the size of each series, so the keys tell them apart
+        key_radii(lms) = radii(scatter([NaN NaN], [NaN NaN]; markersize = [10 5], label = ["a" "b"], legend_markersize = lms))
+        ra, rb = key_radii(:series)
+        @test ra ≈ 2rb rtol = 0.05
+        @test ≈(key_radii(:auto)...; rtol = 0.1)
+    end
+end
+
+@testset "GR draws the error bars of a series in its legend key (#2360)" begin
+    with(:gr) do
+        reds(label; kw...) = count("stroke:#ff0000", sprint(show, MIME("image/svg+xml"), plot(1:3; msc = :red, label, kw...)))
+        for err in (:yerror, :xerror)
+            @test reds("a"; err => 0.1) == reds(""; err => 0.1) + 3  # the bar and its caps
+        end
+    end
+end
+
 @testset "GR colors marker_z on the scale of the colorbar (#4791)" begin
     with(:gr) do
         pl = scatter(1:3, 1:3; marker_z = [1, 10, 100], colorbar_scale = :log10, colorbar = false)
@@ -248,6 +446,30 @@ end
         # 10 lies halfway between 1 and 100 on a log scale
         c = PlotsBase.get_colorgradient(pl[1][1])[0.5]
         @test all(f -> abs(f(fills[2]) - f(c)) < 0.01, (red, green, blue))
+    end
+end
+
+@testset "GR shows the fill of a ribbon in the legend when its line can't be seen (#3162)" begin
+    with(:gr) do
+        fills(la) = count(r"<path[^>]*fill=\"#808080\"", sprint(show, MIME("image/svg+xml"), plot(1:3; ribbon = 1, color = :gray, linealpha = la, label = "r")))
+        @test fills(0) == fills(1) + 1
+    end
+end
+
+@testset "GR draws one legend for twins at the same position (#2417)" begin
+    with(:gr) do
+        pl = plot(1:2; label = "a", legend_background_color = :red)
+        plot!(twinx(pl), 2:3; label = "b", legend_background_color = :red)
+        @test count(r"fill=\"#ff0000\"", sprint(show, MIME("image/svg+xml"), pl)) == 1
+    end
+end
+
+@testset "GR draws no legend without entries" begin
+    with(:gr) do
+        svg(; kw...) = replace(sprint(show, MIME("image/svg+xml"), plot(1:3; legend_background_color = :red, kw...)), r"clip\d+" => "clip")
+        @test !occursin("#ff0000", svg(; legend_column = 2))
+        @test svg(; legend = :outerright) == svg(; legend = :none)
+        @test occursin("#ff0000", svg(; legend_column = 2, label = "a"))
     end
 end
 
@@ -266,6 +488,56 @@ end
         x0, y0, x1, y1 = parse.(Float64, pts.captures)
         # θ = 0 lies right of the center, θ = π / 2 above it
         @test x0 > x1 && y0 > y1
+    end
+end
+
+@testset "GR turns a polar plot by `theta_offset` (#4223), clockwise with `xflip` (#3396)" begin
+    with(:gr) do
+        for flip in (false, true)
+            pl = plot([0, π / 2], [1, 1]; projection = :polar, theta_offset = π / 2, xflip = flip)
+            svg = sprint(show, MIME("image/svg+xml"), pl)
+            pts = match(r"<polyline[^>]*stroke:#009af9[^>]* points=\"([\d.]+),([\d.]+) ([\d.]+),([\d.]+)", svg)
+            x0, y0, x1, y1 = parse.(Float64, pts.captures)
+            # θ = 0 lies above the center, θ = π / 2 left of it, or right of it clockwise
+            @test (x0 > x1) == !flip && y0 < y1
+        end
+        # a heatmap turns with it, also past 2π
+        z = zeros(2, 12)
+        z[2, 1] = 1
+        for (off, above) in ((π / 2, true), (3π / 2, false))
+            fn = tempname() * ".png"
+            png(heatmap(range(0, 2π, 13), 0:2, z; projection = :polar, theta_offset = off, colorbar = false), fn)
+            img = FileIO.load(fn)
+            hot = findall(c -> red(c) > 0.9 && green(c) > 0.9 && blue(c) < 0.8, img)
+            rows = first.(Tuple.(hot))
+            @test (sum(rows) / length(rows) < size(img, 1) / 2) == above
+        end
+        cols = map((false, true)) do flip
+            fn = tempname() * ".png"
+            pl = contourf(
+                range(0, 2π, 25), 0:1, (t, r) -> float(t < π / 6); levels = [0, 0.5, 1], color = cgrad([:white, :red]),
+                projection = :polar, theta_offset = π / 2, xflip = flip, colorbar = false,
+            )
+            png(pl, fn)
+            hot = findall(c -> red(c) > 0.9 && green(c) < 0.3, FileIO.load(fn))
+            sum(last.(Tuple.(hot))) / length(hot)
+        end
+        @test cols[1] < cols[2]
+    end
+end
+
+@testset "GR draws the stroke of a marker without fill (#4616)" begin
+    with(:gr) do
+        svg = sprint(show, MIME("image/svg+xml"), scatter(1:5; markercolor = :transparent, markerstrokecolor = :red))
+        @test count(r"stroke:#ff0000;[^\"]*stroke-opacity:1|stroke=\"#ff0000\" stroke-opacity=\"1\"", svg) == 5
+    end
+end
+
+@testset "GR draws `markerstrokestyle` (#4877)" begin
+    with(:gr) do
+        dashes(style) = count("dasharray", sprint(show, MIME("image/svg+xml"), scatter(1:2; markerstrokestyle = style)))
+        @test dashes(:solid) == 0
+        @test dashes(:dash) > 0
     end
 end
 
@@ -296,6 +568,150 @@ end
     end
 end
 
+@testset "GR aligns the legend title in the legend box (#3786)" begin
+    with(:gr) do
+        xs(tag) = [parse(Float64, m[1]) for m in eachmatch(r"([\d.]+)[ ,][\d.]+", tag)]
+        gaps(title, halign) = begin
+            svg = sprint(
+                show, MIME("image/svg+xml"), plot(
+                    [0 0]; labels = ["a long label" "b"], legend_title = title, legend_title_font_halign = halign,
+                    legend_title_font_color = :red, legend_foreground_color = :blue,
+                )
+            )
+            l, r = extrema(xs(match(r"<polyline[^>]*#0000ff[^>]*>", svg).match))
+            tl, tr = extrema(Iterators.flatten(xs(m.match) for m in eachmatch(r"<path[^>]*#ff0000[^>]*>", svg)))
+            tl - l, r - tr
+        end
+        (ll, lr), (rl, rr) = gaps("t", :left), gaps("t", :right)
+        @test 0 < ll < lr && 0 < rr < rl
+        @test ≈(gaps("t", :hcenter)...; rtol = 0.05)
+        # a title wider than the entries sets the width of the box
+        @test sum(gaps("a much wider legend title", :hcenter)) < (ll + lr) / 4
+    end
+end
+
+@testset "GR legend keys stop growing with the plot at a size set by the legend font (#3851)" begin
+    with(:gr) do
+        GRExt = Base.get_extension(PlotsBase, :GRExt)
+        span(size; kw...) = begin
+            pl = plot(1:2; label = "a", size, kw...)
+            PlotsBase.prepare_output(pl)
+            maximum(size) * GRExt.gr_get_legend_geometry(GRExt.GRViewport(0.0, 1.0, 0.0, 1.0), pl[1]).span
+        end
+        @test span((1600, 400)) ≈ span((2400, 600))
+        @test span((1600, 400); legend_font_size = 16) ≈ 2span((1600, 400))
+        @test span((300, 200)) < span((1600, 400))
+    end
+end
+
+@testset "GR fits rotated legend labels in the legend box (#3938)" begin
+    with(:gr) do
+        pl = plot(
+            1:3; label = "a rather long label", legend = :outerleft, legend_font_rotation = 90,
+            legend_font_color = :red, legend_foreground_color = :blue,
+        )
+        svg = sprint(show, MIME("image/svg+xml"), pl)
+        extents(c) = begin
+            p = [parse.(Float64, m.captures) for t in eachmatch(Regex("<(?:path|polyline)[^>]*$c[^>]*>"), svg) for m in eachmatch(r"([\d.]+)[ ,]([\d.]+)", t.match)]
+            extrema(first.(p)), extrema(last.(p))
+        end
+        ((bx0, bx1), (by0, by1)), ((tx0, tx1), (ty0, ty1)) = extents("#0000ff"), extents("#ff0000")
+        @test bx0 < tx0 < tx1 < bx1 && by0 < ty0 < ty1 < by1
+        @test by0 > 0  # inside the canvas
+    end
+end
+
+@testset "GR turns the legend keys by `legend_rotation` (#3938)" begin
+    with(:gr) do
+        polylines(svg, c) = [
+            [parse.(Float64, m.captures) for m in eachmatch(r"([\d.]+),([\d.]+)", t.match)]
+                for t in eachmatch(Regex("<polyline[^>]*$c[^>]*>"), svg)
+        ]
+        for θ in (0, 90)
+            svg = sprint(show, MIME("image/svg+xml"), plot(1:3; label = "a", lc = :red, legend_rotation = θ, legend_foreground_color = :blue))
+            key = only(filter(p -> length(p) == 2, polylines(svg, "#ff0000")))
+            ((kx0, kx1), (ky0, ky1)), ((bx0, bx1), (by0, by1)) = map((key, only(polylines(svg, "#0000ff")))) do p
+                extrema(first.(p)), extrema(last.(p))
+            end
+            @test θ == 0 ? ky0 == ky1 : kx0 == kx1
+            @test bx0 < kx0 ≤ kx1 < bx1 && by0 < ky0 ≤ ky1 < by1
+        end
+    end
+end
+
+@testset "GR draws the guide of a 3d axis along it (#4413)" begin
+    with(:gr) do
+        svg = sprint(show, MIME("image/svg+xml"), surface(1:3, 1:3, (x, y) -> x + y; xguide = "a long x guide", xguidefontcolor = :red))
+        pts = [parse.(Float64, m.captures) for t in eachmatch(r"<path[^>]*#ff0000[^>]*>", svg) for m in eachmatch(r"([\d.]+) ([\d.]+)", t.match)]
+        (x0, x1), (y0, y1) = extrema(first.(pts)), extrema(last.(pts))
+        @test y1 - y0 > 0.2(x1 - x0)  # slanted as the axis, where a level guide is as high as its letters
+    end
+end
+
+@testset "GR places legends and colorbar titles on each side" begin
+    with(:gr) do
+        svg(pl) = sprint(show, MIME("image/svg+xml"), pl)
+        # the center of what is drawn in a color, in svg coordinates where y grows downwards
+        center(s, color) = begin
+            pts = [
+                parse.(Float64, m.captures) for t in eachmatch(Regex("<(?:path|polyline)[^>]*$color[^>]*>"), s)
+                    for m in eachmatch(r"([\d.]+)[ ,]([\d.]+)", t.match)
+            ]
+            sum(extrema(first.(pts))) / 2, sum(extrema(last.(pts))) / 2
+        end
+        legend(lp; kw...) = center(svg(plot(1:3; label = "a", legend = lp, legend_foreground_color = :blue, kw...)), "#0000ff")
+        (x45, y45), (x225, y225) = legend(45), legend(225)
+        @test x45 > x225 && y45 < y225
+        @test first(legend((0, :outer))) > first(legend(0))
+        @test first(legend((180, :outer))) < first(legend(180))
+        @test last(legend((90, :outer))) < last(legend(90))
+        @test last(legend((270, :outer))) > last(legend(270))
+
+        inline(; kw...) = center(svg(plot(1:3; label = "a", legend = :inline, legend_font_color = :red, kw...)), "#ff0000")
+        @test first(inline(ymirror = true)) < first(inline())
+
+        title(side) = center(svg(heatmap(rand(3, 3); colorbar = side, colorbar_title = "t", colorbar_titlefontcolor = :red, title = "p")), "#ff0000")
+        @test first(title(:left)) < first(title(:right))
+        @test last(title(:top)) < last(title(:bottom))
+
+        @test occursin("<pattern", svg(plot(1:3; fillrange = 0, fillstyle = :/)))
+        @test_throws DomainError svg(heatmap([0 1; 2 3]; colorbar_scale = :log10))
+    end
+end
+
+@testset "PythonPlot draws hexbins, 3d contours, native ticks and a vector of markers" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        drawn(pl) = (show(IOBuffer(), MIME("image/png"), pl); first(pl[1][1][:serieshandle]))
+        pytype(h) = string(PythonPlot.pytype(h))
+        @test occursin("PolyCollection", pytype(drawn(plot(sin.(1:200), cos.(1:200); seriestype = :hexbin))))
+        r = -1:0.2:1
+        @test occursin("ContourSet", pytype(drawn(plot(r, r, (x, y) -> x * y; seriestype = :contour3d))))
+        pl = plot(1:3; ticks = :native)
+        drawn(pl)
+        @test length(PythonPlot.pyconvert(Vector{Float64}, pl[1].o.get_xticks())) > 3
+        # only the first of the markers, a square of 5 vertices
+        @test PythonPlot.pylen(drawn(scatter(1:3; markershape = [:rect, :circle, :x])).get_paths()[0].vertices) == 5
+    end
+end
+
+@testset "UnicodePlots refuses a nested layout" begin
+    haskey(TEST_BACKENDS, :UnicodePlots) && with(:unicodeplots) do
+        @test_throws "nested layout" show(devnull, plot(plot(1:2), plot(plot(1:2), plot(1:2))))
+    end
+end
+
+@testset "GR shows a plot inline in the terminal" begin
+    with(:gr) do
+        out = mktemp() do path, io
+            redirect_stdout(() -> PlotsBase._display(plot(1:3; display_type = :inline)), io)
+            flush(io)
+            read(path, String)
+        end
+        @test startswith(out, "\e]1337;File=inline=1;")
+        @test startswith(String(PlotsBase.Base64.base64decode(match(r":([^:]+)\a", out)[1])), "%PDF")
+    end
+end
+
 @testset "GR draws a volume (#4689)" begin
     with(:gr) do
         svg(v...) = sprint(show, MIME("image/svg+xml"), plot(v...; seriestype = :volume))
@@ -303,6 +719,41 @@ end
         @test occursin("<image", svg(rand(Float32, 8, 8, 8)))
         @test occursin("<image", svg(rand(1:5, 8, 8, 8)))
         @test occursin("<image", svg(rand(8, 8, 8), 1:8, 1:8, 1:8))
+    end
+end
+
+@testset "contour lines with a label of their own join the legend (#4187)" begin
+    with(:gr) do
+        r = -1:0.5:1
+        f(x, y) = x * y
+        series(; kw...) = contour(r, r, f; kw...)[1][1]
+        @test PlotsBase.should_add_to_legend(series(label = "line"))
+        @test !PlotsBase.should_add_to_legend(series())
+        @test !PlotsBase.should_add_to_legend(contourf(r, r, f; label = "fill")[1][1])
+        s = series(levels = [0.2], label = "line")
+        clims = PlotsBase.get_clims(s[:subplot], s)
+        @test PlotsBase.contour_key_color(s, clims) == get(s[:linecolor], 0.2, clims)
+        @test PlotsBase.contour_key_color(series(color = :red), clims) == RGBA(1, 0, 0, 1)
+    end
+end
+
+@testset "GR draws the contour lines of a grid that is not rectangular (#4405)" begin
+    with(:gr) do
+        x = [i / 4 for j in 0:4, i in 0:4]
+        y = [j / 4 * (1 - x / 2) for (j, x) in zip(repeat(0:4, 1, 5), x)]
+        z = x .^ 2 .+ y .^ 2
+        lines(pl) = count("<polyline", sprint(show, MIME("image/svg+xml"), pl))
+        svg = sprint(show, MIME("image/svg+xml"), contour(x, y, z; linealpha = 0.2, levels = 4, colorbar = false, framestyle = :none, grid = false))
+        @test unique(m[1] for m in eachmatch(r"<polyline[^>]*stroke-opacity:([\d.]+)", svg)) == ["0.2"]
+        @test lines(contour(x, y, z; levels = 4)) > lines(contour(x, y, z; levels = 1))
+        @test lines(contourf(x, y, z; levels = 4)) > lines(contourf(x, y, z; levels = 1))
+    end
+end
+
+@testset "GR draws the next plot after one that threw while drawing" begin
+    with(:gr) do
+        @test_throws ArgumentError sprint(show, MIME("image/svg+xml"), contour(1:3, 1:3, fill(NaN, 3, 3)))
+        @test occursin("<svg", sprint(show, MIME("image/svg+xml"), plot(1:3)))
     end
 end
 
@@ -339,6 +790,17 @@ end
     end
 end
 
+@testset "GR keeps the corners of a shape reaching below a log axis (#5445)" begin
+    with(:gr) do
+        GRExt = Base.get_extension(PlotsBase, :GRExt)
+        pl = plot(Shape([0, 2, 2, 0], [-1, -1, 5, 5]); yscale = :log10, ylims = (1, 10))
+        PlotsBase.prepare_output(pl)
+        x, y = GRExt.gr_clip_polygon([0, 2, 2, 0, 0], [-1, -1, 5, 5, -1], pl[1])
+        @test all(>(0), y) && minimum(y) < 1 && maximum(y) ≈ 5
+        @test extrema(x) == (0, 2)
+    end
+end
+
 @testset "GR draws a surface on log axes (#4969)" begin
     with(:gr) do
         png(pl) = sprint(show, MIME("image/png"), pl)
@@ -371,6 +833,16 @@ end
             cax = pl[1][:cbar_handle].ax
             @test clear(ext._py_bbox(cax) + ext._py_bbox_axis(cax, :x) + ext._py_bbox_axis(cax, :y), pl[1].o)
         end
+    end
+end
+
+@testset "PythonPlot puts the title over the top axis of a twin" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        ext = Base.get_extension(PlotsBase, :PythonPlotExt)
+        pl = plot(1:3; title = "t", title_loc = :left)
+        plot!(twiny(pl), 1:3; xguide = "x2")
+        PlotsBase.prepare_output(pl)
+        @test PlotsBase.bottom(ext._py_bbox_title(pl[1].o)) ≤ PlotsBase.top(ext._py_bbox_axis(pl[2].o, :x))
     end
 end
 
@@ -441,6 +913,21 @@ end
         plain = png(path3d(t, t, t; axkw(lin, :x, :y, :z)...))
         @test png(path3d(t, t, 10 .^ t; axkw(lin, :x, :y)..., axkw(lg, :z)...)) == plain
         @test png(path3d(10 .^ t, 10 .^ t, t; axkw(lg, :x, :y)..., axkw(lin, :z)...)) == plain
+    end
+end
+
+@testset "GR puts the series annotations of a 3d plot at their points" begin
+    with(:gr) do
+        function svg(ann)
+            pl = scatter3d([0, 1, 0], [0, 0, 1], [0, 1, 2]; series_annotations = ann, legend = false, framestyle = :none, grid = false)
+            return replace(sprint(show, MIME("image/svg+xml"), pl), r"clip-path=\"url\(#clip\d+\)\" " => "")
+        end
+        starts(s) = [parse.(Float64, (m[1], m[2])) for m in eachmatch(r"<path d=\"M(-?[\d.]+) (-?[\d.]+)", s)]
+        a = svg(["A", "B", "C"])
+        labels = setdiff(starts(a), starts(svg(nothing)))
+        markers = [parse.(Float64, (m[1], m[2])) for m in eachmatch(r"<circle cx=\"([\d.]+)\" cy=\"([\d.]+)\"", a)]
+        @test length(labels) == 3
+        @test all(l -> minimum(c -> hypot((l .- c)...), markers) < 100, labels)
     end
 end
 
@@ -517,6 +1004,35 @@ end
         @test paths(X .^ 2 .- Y .^ 2) - paths(fill(NaN, size(X))) == 4 * 8
     end
 end
+@testset "GR colors a series left out of the colorbar by its own range (#1669)" begin
+    with(:gr) do
+        GRExt = Base.get_extension(PlotsBase, :GRExt)
+        pl = heatmap([1 2; 3 4] .+ 10; colorbar_entry = false)
+        heatmap!(pl, [1 2; 3 4] ./ 4; clims = (0, 1))
+        @test GRExt.gr_clims(pl[1], pl[1][1]) == (11, 14)
+        @test GRExt.gr_clims(pl[1], pl[1][2]) == (0, 1)
+        pl = heatmap(fill(3, 2, 2); colorbar_entry = false)
+        heatmap!(pl, [1 2; 3 4] ./ 4; clims = (0, 1))
+        @test GRExt.gr_clims(pl[1], pl[1][1]) == (0, 3)  # a flat range is widened
+    end
+end
+
+@testset "GR draws the colorbar tick labels in their own font (#4413)" begin
+    with(:gr) do
+        function img(; kw...)
+            fn = tempname() * ".png"
+            png(heatmap(0:4, 0:4, (x, y) -> 2.5x + y / 4; size = (560, 520), c = [:yellow, :orange], kw...), fn)
+            return map(c -> Gray(c) < 0.5, FileIO.load(fn))
+        end
+        # the labels keep `colorbar_tick_font_size`, so larger axis ticks don't push them off the canvas
+        labels_end(dark) = findlast(j -> any(view(dark, :, j)), axes(dark, 2))
+        @test labels_end(img(tickfontsize = 12)) == labels_end(img()) < 560
+        # with a light colormap, only the tick labels are dark on the right of the plot
+        label_rows(dark) = count(i -> any(view(dark, i, 480:size(dark, 2))), axes(dark, 1))
+        @test label_rows(img(colorbar_tick_font_size = 12)) > label_rows(img())
+    end
+end
+
 @testset "GR colors a surface by its clims (#3289)" begin
     with(:gr) do
         GRExt = Base.get_extension(PlotsBase, :GRExt)
@@ -594,6 +1110,50 @@ end
         scatter!(pl, [0.5], [0]; msw = 2, markershape = Shape([(-1, -1), (0, 1), (1, -1)]))
         line, marker = (m[1] for m in eachmatch(r"<polyline[^>]* stroke-width:([\d.]+)", sprint(show, MIME("image/svg+xml"), pl)))
         @test marker == line
+    end
+end
+
+@testset "GR leaves out markers of size 0" begin
+    with(:gr) do
+        circles(ms) = count("<circle", sprint(show, MIME("image/svg+xml"), scatter([1]; markersize = ms, framestyle = :none, legend = false)))
+        @test circles(0) == 0
+        @test circles(3) == 1
+    end
+end
+
+@testset "png of the given size (#2303)" begin
+    for (pkg, cases) in (
+            :GR => (((500, 500), 100), ((112, 400), 100), ((500, 500), 300)),
+            :PythonPlot => (((502, 502), 100), ((114, 400), 100), ((502, 502), 150)),
+        )
+        haskey(TEST_BACKENDS, pkg) && with(TEST_BACKENDS[pkg]) do
+            for (sz, dpi) in cases
+                fn = tempname() * ".png"
+                png(plot(1:2; size = sz, dpi), fn)
+                @test reverse(size(load(fn))) == sz .* dpi .÷ 100
+            end
+        end
+    end
+end
+
+@testset "GR keeps the transparency of the first lines of a pdf (#4992)" begin
+    with(:gr) do
+        file = tempname() * ".pdf"
+        savefig(plot(; background = :transparent, grid = (:both, :red, :solid, 5, 0.25)), file)
+        data, content, i = read(file), IOBuffer(), 1
+        # the page content is deflated
+        while (r = findnext(codeunits("\nstream\n"), data, i)) ≢ nothing
+            stop = findnext(codeunits("\nendstream"), data, last(r))
+            src = data[(last(r) + 1):(first(stop) - 1)]
+            buf, n = Vector{UInt8}(undef, 100length(src)), Ref(Culong(100length(src)))
+            ccall((:uncompress, Zlib_jll.libz), Cint, (Ptr{UInt8}, Ref{Culong}, Ptr{UInt8}, Culong), buf, n, src, length(src)) == 0 &&
+                write(content, buf[1:n[]])
+            i = last(stop)
+        end
+        alpha = Dict(m[1] => parse(Float64, m[2]) for m in eachmatch(r"/(GS\d+)\s*<<[^>]*?/CA\s*([\d.]+)", String(copy(data))))
+        alphas = [alpha[m[1]] for m in eachmatch(r"/(GS\d+) gs", String(take!(content)))]
+        # 6 vertical and 6 horizontal grid lines
+        @test count(a -> isapprox(a, 0.25; atol = 0.01), alphas) ≥ 12
     end
 end
 
@@ -732,6 +1292,101 @@ end
     end
 end
 
+@testset "Gaston saves a png at the dpi and a vector image at the size of the plot" begin
+    haskey(TEST_BACKENDS, :Gaston) && with(:gaston) do
+        pl = plot(1:3; size = (400, 260), dpi = 200)
+        opts(term) = PlotsBase.get_backend_module(:Gaston)[1].gaston_saveopts(pl, term)
+        @test startswith(opts("png"), "size 800,520 ") && occursin("fontscale 2.0 ", opts("png"))
+        @test startswith(opts("pdfcairo"), "size $(400 / 72)in,$(260 / 72)in ") && occursin("fontscale 1 ", opts("pdfcairo"))
+    end
+end
+
+@testset "Gaston takes colorbar_ticks (#4658)" begin
+    haskey(TEST_BACKENDS, :Gaston) && with(:gaston) do
+        settings(pl) = (PlotsBase.prepare_output(pl); first(pl.o.axes).settings)
+        z = reshape(range(0, 1; length = 9), 3, 3)
+        @test occursin("set cbtics  ('lo' 0.2, 'hi' 0.5)", settings(heatmap(z; colorbar_ticks = ([0.2, 0.5], ["lo", "hi"]))))
+        @test occursin("unset cbtics", settings(heatmap(z; colorbar_ticks = nothing)))
+    end
+end
+
+@testset "Gaston fills a ribbon between its bounds" begin
+    haskey(TEST_BACKENDS, :Gaston) && with(:gaston) do
+        pl = plot(1:3, [1, 2, 1]; ribbon = (0.5, 1))
+        PlotsBase.prepare_output(pl)
+        fill = only(first(pl.o.axes).plots)
+        @test startswith(fill.plotline, "using 1:3:4 ")
+        @test [parse.(Float64, split(l)) for l in eachline(fill.datafile) if !isempty(l)] == [[1, 1, 0.5, 2], [2, 2, 1.5, 3], [3, 1, 0.5, 2]]
+
+        # an infinite bound fills up to the edge of the plot area (#4075)
+        pl = plot(1:3, [1, 2, 1]; fillrange = Inf)
+        PlotsBase.prepare_output(pl)
+        rows = [parse.(Float64, split(l)) for l in eachline(only(first(pl.o.axes).plots).datafile) if !isempty(l)]
+        @test all(r -> r[4] == last(PlotsBase.axis_limits(pl[1], :y)), rows)
+    end
+end
+
+@testset "Gaston draws a cell of a heatmap for each value" begin
+    haskey(TEST_BACKENDS, :Gaston) && with(:gaston) do
+        pl = heatmap([1 2 3; 4 5 6; 7 8 9])
+        PlotsBase.prepare_output(pl)
+        ax = first(pl.o.axes)
+        xs = unique(parse(Float64, first(split(l))) for l in readlines(first(ax.plots).datafile) if !isempty(l))
+        @test xs == [0.5, 1.5, 2.5, 3.5]
+        @test occursin("corners2color c1", ax.settings)
+    end
+end
+
+@testset "GR puts the colorbar on the side of the plot area given by `colorbar` (#4636)" begin
+    with(:gr) do
+        GRExt = Base.get_extension(PlotsBase, :GRExt)
+        canvas = GRExt.GRViewport(0.0, 1.0, 0.0, 2 / 3)
+        function viewports(; kw...)
+            pl = heatmap(rand(5, 5); colorbar_title = "z", xlabel = "x", ylabel = "y", kw...)
+            PlotsBase.prepare_output(pl)
+            vp = first(GRExt.gr_plotarea_viewport(pl[1], 600PlotsBase.px, 400PlotsBase.px, canvas))
+            return vp, GRExt.gr_set_viewport_cmap(pl[1], vp), pl[1].minpad, pl[1]
+        end
+        vp0, _, pad0 = viewports(colorbar = :none)
+        vp, cb = viewports(colorbar = :right)
+        @test vp.xmax < cb.xmin < cb.xmax < vp0.xmax
+        @test (cb.ymin, cb.ymax) == (vp.ymin, vp.ymax)
+        vp, cb, pad = viewports(colorbar = :left)
+        @test cb.xmin < cb.xmax < vp.xmin && vp0.xmin < vp.xmin
+        @test (cb.ymin, cb.ymax) == (vp.ymin, vp.ymax)
+        @test pad[1] > pad0[1] && pad[3] < pad0[3]
+        vp, cb, pad = viewports(colorbar = :top)
+        @test vp.ymax < cb.ymin < cb.ymax < vp0.ymax
+        @test (cb.xmin, cb.xmax) == (vp.xmin, vp.xmax)
+        @test pad[2] > pad0[2] && pad[3] < pad0[3]
+        # below the x axis, its tick labels and its guide
+        vp, cb, pad, sp = viewports(colorbar = :bottom)
+        @test cb.ymin < cb.ymax < vp.ymin - GRExt.gr_axis_height(sp, sp[:xaxis])
+        @test (cb.xmin, cb.xmax) == (vp.xmin, vp.xmax)
+        @test pad[4] > pad0[4] && pad[3] < pad0[3]
+        # `colorbar_width` is the length of a horizontal colorbar and `colorbar_height` its thickness
+        vp, cb = viewports(colorbar = :top, colorbar_width = 0.5, colorbar_height = 0.1)
+        @test GRExt.width(cb) ≈ 0.5GRExt.width(vp) && GRExt.height(cb) ≈ 0.1GRExt.height(vp)
+        @test GRExt.xcenter(cb) ≈ GRExt.xcenter(vp)
+        # `colorbar = :legend` follows the legend
+        @test GRExt.gr_cbar_side(heatmap(rand(5, 5); legend = :bottom)[1]) ≡ :bottom
+        @test GRExt.gr_cbar_side(heatmap(rand(5, 5); legend = :best)[1]) ≡ :right
+
+        io = IOContext(IOBuffer(), :color => true)
+        z = exp.(10rand(10, 10))
+        kws = (
+            (; title = "title"),
+            (; colorbar_scale = :log10),
+            (; colorbar_ticks = [1, 100]),
+            (; seriestype = :contourf),
+            (; seriestype = :contour),
+        )
+        for colorbar in (:left, :top, :bottom), kw in kws
+            @test show(io, heatmap(z; colorbar, colorbar_title = "z", kw...)) isa Nothing
+        end
+    end
+end
+
 @testset "PythonPlot colorbar_ticks = false hides the colorbar ticks (#4659)" begin
     haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
         for ticks in (false, :none)
@@ -753,6 +1408,64 @@ end
     end
 end
 
+@testset "PythonPlot draws the legend key of a marker without fill in the marker color" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        pl = scatter(1:2, [1 2 3; 2 1 3]; m = [:x :vline :circle], c = [:red :blue :green], label = ["a" "b" "c"], legend = true)
+        PlotsBase.prepare_output(pl)
+        edges = [PythonPlot.pyconvert(Vector{Float64}, h.get_markeredgecolor()) for h in pl[1].o.get_legend().legend_handles]
+        @test edges == [[1, 0, 0, 1], [0, 0, 1, 1], [0, 0, 0, 1]]
+    end
+end
+
+@testset "PythonPlot sets the widths of the axis lines and ticks (#1099, #4261)" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        pl = plot(1:2; xborder_width = 2, tick_line_width = 3)
+        PlotsBase.prepare_output(pl)
+        width(x) = PythonPlot.pyconvert(Float64, x)
+        @test width(pl[1].o.spines["bottom"].get_linewidth()) == 2
+        @test width(pl[1].o.spines["left"].get_linewidth()) ≠ 2
+        @test width(pl[1].o.yaxis.get_major_ticks()[0].tick1line.get_markeredgewidth()) == 3
+        @test (PlotsBase.prepare_output(plot(1:2; proj = :polar, border_width = 2)); true)  # polar axes have other spines
+    end
+end
+
+@testset "PythonPlot sizes the legend markers by `legend_markersize` (#2655)" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        function key(; kw...)
+            pl = scatter(1:2; label = "a", markersize = 4, markerstrokewidth = 2, kw...)
+            PlotsBase.prepare_output(pl)
+            h = only(pl[1].o.get_legend().legend_handles)
+            return PythonPlot.pyconvert(Float64, h.get_markersize()), PythonPlot.pyconvert(Float64, h.get_markeredgewidth())
+        end
+        @test all(key(legend_markersize = 20) .≈ (20, 2))  # a size given keeps the stroke of the series
+        @test all(key(legend_markersize = :series) .≈ (4, 2))
+        @test all(key() .≈ (0.8 * 8, 2 * 0.8 * 8 / 4))  # from the legend font by default
+    end
+end
+
+@testset "PythonPlot labels a filled contour in the foreground color (#4888)" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        z = [x + y for x in 1:10, y in 1:10]
+        pl = contourf(1:10, 1:10, z; contour_labels = true, foreground_color = :red)
+        PlotsBase.prepare_output(pl)
+        colors = [PythonPlot.pyconvert(Vector{Float64}, PythonPlot.matplotlib.colors.to_rgba(t.get_color())) for t in pl[1].o.texts]
+        @test !isempty(colors) && all(==([1, 0, 0, 1]), colors)
+        pl = contour(1:10, 1:10, z; contour_labels = true, foreground_color = :red)
+        PlotsBase.prepare_output(pl)
+        @test !any(t -> PythonPlot.pyconvert(Vector{Float64}, PythonPlot.matplotlib.colors.to_rgba(t.get_color())) == [1, 0, 0, 1], pl[1].o.texts)
+    end
+end
+
+@testset "PythonPlot draws one legend for twins at the same position (#2417)" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        pl = plot(1:2; label = "a")
+        plot!(twinx(pl), 2:3; label = "b")
+        PlotsBase.prepare_output(pl)
+        @test PythonPlot.pyconvert(Any, pl[1].o.get_legend()) ≡ nothing
+        @test PythonPlot.pyconvert(Vector{String}, [t.get_text() for t in pl[2].o.get_legend().get_texts()]) == ["a", "b"]
+    end
+end
+
 @testset "PythonPlot keeps the minor ticks of the x axis" begin
     haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
         pl = plot(1:4; minorgrid = true, xminorticks = 1, yminorticks = 3)
@@ -760,6 +1473,16 @@ end
         ndivs(axis) = PythonPlot.pyconvert(Any, axis.get_minor_locator().ndivs)
         @test ndivs(pl[1].o.xaxis) == 2
         @test ndivs(pl[1].o.yaxis) == 4
+    end
+end
+
+@testset "PythonPlot draws the error bars of a series in its legend key (#2360)" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        pl = plot(1:3; yerror = 0.1, msc = :red, label = "a", marker = :circle)
+        PlotsBase.prepare_output(pl)
+        bar = first(pl[1].o.get_legend().legend_handles)
+        @test PythonPlot.pyconvert(String, bar.get_marker()) == "|"
+        @test PythonPlot.pyconvert(Vector{Float64}, PythonPlot.matplotlib.colors.to_rgba(bar.get_color())) == [1, 0, 0, 1]
     end
 end
 
@@ -783,6 +1506,20 @@ end
     end
 end
 
+@testset "Gaston rotates the tick labels by `rotation`" begin
+    haskey(TEST_BACKENDS, :Gaston) && with(:gaston) do
+        function settings(; kw...)
+            pl = plot(1:5; kw...)
+            PlotsBase.prepare_output(pl)
+            return only(pl.o.axes).settings
+        end
+        @test occursin(r"set xtics in font '[^']*' right rotate by 45.0 ", settings(xrotation = 45))
+        @test occursin(r"set xtics in font '[^']*' left rotate by -45.0 ", settings(xrotation = -45))
+        @test occursin(r"set ytics in font '[^']*' center rotate by 30.0 ", settings(yrotation = 30))
+        @test occursin(r"set xtics in font '[^']*' right rotate by 30.0 ", settings(xtickfontrotation = 30))
+    end
+end
+
 @testset "PythonPlot surface stays inside the axis limits (#2475)" begin
     haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
         x = y = range(-3, 3, 20)
@@ -802,6 +1539,20 @@ end
     end
 end
 
+@testset "Gaston gives gnuplot the transparency of a color" begin
+    haskey(TEST_BACKENDS, :Gaston) && with(:gaston) do
+        pl = plot([0, 1], [0 1 2; 1 2 3]; la = [1 0.2 0], c = :red)
+        PlotsBase.prepare_output(pl)
+        @test [match(r"lc rgbcolor '#(..)", p.plotline)[1] for p in first(pl.o.axes).plots] == ["00", "cc", "ff"]
+        pl = scatter(1:2; ma = 1)
+        PlotsBase.prepare_output(pl)
+        @test occursin("pt 7 ", only(first(pl.o.axes).plots).plotline)  # a filled circle
+        pl = scatter(1:2; ma = 0, msa = 1, msc = :red)
+        PlotsBase.prepare_output(pl)
+        @test occursin("pt 6 ps 0.8 lc rgbcolor '#00ff0000'", only(first(pl.o.axes).plots).plotline)  # an open red circle
+    end
+end
+
 @testset "Gaston legend positions, scales, tick labels and mesh3d" begin
     haskey(TEST_BACKENDS, :Gaston) && with(:gaston) do
         settings(pl) = (PlotsBase.prepare_output(pl); first(pl.o.axes).settings)
@@ -816,6 +1567,14 @@ end
     end
 end
 
+@testset "Gaston resets the settings of the plot before each subplot" begin
+    haskey(TEST_BACKENDS, :Gaston) && with(:gaston) do
+        pl = plot(plot(1:3; annotations = (2, 2, "A")), plot(1:3; grid = false))
+        PlotsBase.prepare_output(pl)
+        @test all(ax -> startswith(ax.settings, "reset; "), pl.o.axes)
+    end
+end
+
 @testset "PythonPlot draws negative polar radii without changing the data" begin
     haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
         r = [1.0, -1, 2]
@@ -825,6 +1584,69 @@ end
         line = pl[1][1][:serieshandle][1][0]
         @test PythonPlot.pyconvert(Vector{Float64}, line.get_ydata()) == [1, 1, 2]
         @test PythonPlot.pyconvert(Vector{Float64}, line.get_xdata()) ≈ [0, -π / 2, π]
+    end
+end
+
+@testset "PythonPlot turns a polar plot by `theta_offset` (#4223)" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        pl = plot(1:3; projection = :polar, theta_offset = π / 2, xflip = true)
+        PlotsBase.prepare_output(pl)
+        @test PythonPlot.pyconvert(Float64, pl[1].o.get_theta_offset()) ≈ π / 2
+        @test PythonPlot.pyconvert(Int, pl[1].o.get_theta_direction()) == -1
+    end
+end
+
+@testset "PythonPlot puts the series annotations of a 3d plot at their points" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        pl = scatter3d([0, 1, 2], [0, 1, 2], [0, 5, 10]; series_annotations = ["A", "B", "C"])
+        PlotsBase.prepare_output(pl)
+        @test [PythonPlot.pyconvert(Float64, t._z) for t in pl[1].o.texts] == [0, 5, 10]
+    end
+end
+
+@testset "PythonPlot draws `markerstrokestyle` (#4877)" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        function dashes(style)
+            pl = scatter(1:2; markerstrokestyle = style)
+            PlotsBase.prepare_output(pl)
+            return PythonPlot.pyconvert(Any, pl[1].o.collections[0].get_linestyle()[0][1])
+        end
+        @test dashes(:solid) ≡ nothing
+        @test dashes(:dash) isa AbstractVector
+    end
+end
+
+@testset "PythonPlot lays out a plot the same at any dpi (#733)" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        function bounds(dpi; kw...)
+            pl = plot(1:3; dpi, title = "T", xlabel = "x", ylabel = "y", label = "a", kw...)
+            PlotsBase.prepare_output(pl)
+            return collect(PythonPlot.pyconvert(Any, pl[1].o.get_position().bounds))
+        end
+        for kw in ((;), (; legend = :outerright), (; margin = 5PlotsBase.mm))
+            @test maximum(abs, bounds(300; kw...) .- bounds(100; kw...)) < 0.01
+        end
+    end
+end
+
+@testset "PythonPlot fills an infinite fillrange to the edge of the plot area (#4075)" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        function heights(fr)
+            pl = plot([1, 2], [1, 1]; fillrange = fr, ylims = (0, 2), legend = false)
+            PlotsBase.prepare_output(pl)
+            fills = pl[1].o.collections
+            PythonPlot.pyconvert(Int, PythonPlot.pybuiltins.len(fills)) == 0 && return nothing
+            return extrema(PythonPlot.pyconvert(Matrix{Float64}, fills[0].get_paths()[0].vertices)[:, 2])
+        end
+        @test heights(Inf) == heights(2) == (1, 2)
+        @test heights(-Inf) == heights(0) == (0, 1)
+    end
+end
+
+@testset "PythonPlot shows the exponent of a log tick as a superscript" begin
+    haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
+        pl = plot(10 .^ (0:2); yscale = :log10)
+        @test PlotsBase.get_ticks(pl[1], :y)[2] == ["\$10^{$e}\$" for e in 0:2]
     end
 end
 

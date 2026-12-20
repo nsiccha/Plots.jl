@@ -40,11 +40,18 @@ function is_key_supported end
 # packages add their own definition of RecipesBase.canonical_key(k::Symbol)
 canonical_key(key) = key
 
+# aliases are renamed before a recipe runs, so a keyword named like one, as `nbins`,
+# reads the attribute it was renamed to
+function _kw_key(plotattributes, key)
+    k = canonical_key(key)
+    return k ≢ key && !haskey(plotattributes, key) && is_explicit(plotattributes, k) ? k : key
+end
+
 function grid end
 
 # a placeholder to establish the name so that other packages (Plots.jl for example)
 # can add their own definition of RecipesBase.group_as_matrix(t)
-group_as_matrix(t) = false
+group_as_matrix(t) = false  # COV_EXCL_LINE
 
 # This holds the recipe definitions to be dispatched on
 # the function takes in an attribute dict `d` and a list of args.
@@ -81,7 +88,7 @@ _is_arrow_tuple(expr::Expr) =
 
 _equals_symbol(x::Symbol, sym::Symbol) = x ≡ sym
 _equals_symbol(x::QuoteNode, sym::Symbol) = x.value ≡ sym
-_equals_symbol(x, sym::Symbol) = false
+_equals_symbol(x, sym::Symbol) = false  # COV_EXCL_LINE
 
 # build an apply_recipe function header from the recipe function header
 function get_function_def(func_signature::Expr, args::Vector)
@@ -129,10 +136,11 @@ function create_kw_body(func_signature::Expr)
                 """
             end
             key = QuoteNode(k)
+            src = :($RecipesBase._kw_key(plotattributes, $key))
             value = if required
-                :(get(() -> throw(UndefKeywordError($key)), plotattributes, $key))
+                :(get(() -> throw(UndefKeywordError($key)), plotattributes, $src))
             else
-                :(get!(plotattributes, $key, $v))
+                :(get!(plotattributes, $src, $v))
             end
             push!(kw_body.args, :($k = $value))
             push!(

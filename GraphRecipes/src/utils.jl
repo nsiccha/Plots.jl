@@ -136,37 +136,6 @@ function nearest_intersection(xs, ys, xd, yd, vec_xy_d::GeometryTypes.Circle)
     return xs, ys, xd, yd
 end
 
-function nearest_intersection(xs, ys, zs, xd, yd, zd, vec_xyz_d)
-    # TODO make 3d work.
-end
-
-"""
-Randomly pick a point to be the center control point of a bezier curve,
-which is both equidistant between the endpoints and normally distributed
-around the midpoint.
-"""
-function random_control_point(
-        xi,
-        xj,
-        yi,
-        yj,
-        curvature_scalar;
-        rng = rng_from_rng_or_seed(rng, nothing),
-    )
-    xmid = 0.5 * (xi + xj)
-    ymid = 0.5 * (yi + yj)
-
-    # get the angle of y relative to x
-    theta = atan((yj - yi) / (xj - xi)) + 0.5pi
-
-    # calc random shift relative to dist between x and y
-    dist = sqrt((xj - xi)^2 + (yj - yi)^2)
-    dist_from_mid = curvature_scalar * (rand(rng) - 0.5) * dist
-
-    # now we have polar coords, we can compute the position, adding to the midpoint
-    return (xmid + dist_from_mid * cos(theta), ymid + dist_from_mid * sin(theta))
-end
-
 function control_point(xi, xj, yi, yj, dist_from_mid)
     xmid = 0.5 * (xi + xj)
     ymid = 0.5 * (yi + yj)
@@ -278,13 +247,6 @@ function partialcircle(start_θ, end_θ, circle_center::Array{T, 1}, n = 20, r =
     ]
 end
 
-function partialellipse(start_θ, end_θ, n = 20, major_axis = 2, minor_axis = 1)
-    return Tuple{Float64, Float64}[
-        (major_axis * cos(u), minor_axis * sin(u)) for
-            u in range(start_θ, stop = end_θ, length = n)
-    ]
-end
-
 function partialellipse(
         start_θ,
         end_θ,
@@ -363,10 +325,6 @@ remove_aliases!(sym, plotattributes, graph_aliases) =
         delete!(plotattributes, alias)
     end
 end
-
-# From Plots/src/utils.jl
-isnothing(x::Nothing) = true
-isnothing(x) = false
 
 # From Plots/src/Plots.jl
 ignorenan_extrema(x) = Base.extrema(x)

@@ -467,19 +467,15 @@ end
 
 get_guide(axis::Axis) = if isnothing(axis[:guide])
     ""
-elseif isnothing(axis[:unit]) || axis[:unitformat] ≡ :nounit
+elseif isnothing(axis[:unit]) || axis[:unitformat] ≡ :nounit || isempty(string(axis[:unit]))
     axis[:guide]
 else
-    unit = if axis[:unitformat] isa Function
-        axis[:unit]
-    elseif PlotsBase.backend_name() ≡ :pgfplotsx
-        latexify(axis[:unit])
-    else
-        string(axis[:unit])
-    end
+    unit = PlotsBase.backend_name(first(axis.sps).plt.backend) ≡ :pgfplotsx ? latex_unit(axis[:unit]) : string(axis[:unit])
     isempty(string(axis[:guide])) && return unit
-    format_unit_label(axis[:guide], unit, axis[:unitformat])
+    format_unit_label(axis[:guide], axis[:unitformat] isa Function ? axis[:unit] : unit, axis[:unitformat])
 end
+
+latex_unit(u) = latexify(u)
 
 # Keyword options for unit formats
 const UNIT_FORMATS = Dict(
@@ -559,6 +555,12 @@ function _update_axis(
             (kw[k] = PlotsBase.slice_arg(v, subplot_index))
     end
 
+    lims = get(kw, :lims, nothing)
+    if lims isa Union{NTuple{2, Real}, AbstractVector{<:Real}} && length(lims) == 2 && all(isfinite, lims) && >(lims...)
+        kw[:lims] = (lims[2], lims[1])
+        kw[:flip] = true
+    end
+
     # update the axis
     scale = axis[:scale]
     PlotsBase.attr!(axis; kw...)
@@ -582,6 +584,17 @@ function _update_axis_colors(axis::Axis)
     color_or_nothing!(axis.plotattributes, :foreground_color_grid)
     color_or_nothing!(axis.plotattributes, :foreground_color_minor_grid)
     return nothing
+end
+
+# on a categorical axis, ticks given as its categories go at their positions, labelled with them
+function Ticks._transform_ticks(ticks::AbstractVector{<:AbstractString}, axis::Axis)
+    dmap = axis[:discrete_map]
+    isempty(dmap) && return ticks
+    positions = map(ticks) do t
+        haskey(dmap, t) || throw(ArgumentError("$(axis[:letter])ticks: $(repr(t)) is not a category of the axis"))
+        axis[:continuous_values][dmap[t]]
+    end
+    return positions, ticks
 end
 
 """
@@ -610,7 +623,9 @@ function Commons.get_ticks(
             # NOTE: unexpanded, see `expand_limits_to_ticks`
             alims = axis_limits(sp, axis[:letter]; expand_int_ticks = false)
             formatter = PlotsBase.typed_formatter(formatter, axis[:formatted])
-            Commons.get_ticks(ticks, cvals, dvals, alims, axis[:scale], formatter)
+            Base.ScopedValues.@with PlotsBase.TICK_LABEL_BACKEND => sp.plt.backend Commons.get_ticks(
+                ticks, cvals, dvals, alims, axis[:scale], formatter,
+            )
         end
     end
     return axis.plotattributes[:optimized_ticks]

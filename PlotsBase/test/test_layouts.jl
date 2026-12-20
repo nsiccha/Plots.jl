@@ -17,6 +17,14 @@ end
     @test pl[4][:yaxis][:scale] ≡ :log10
 end
 
+@testset "a grid size with a `:` fits the series" begin
+    for (layout, grid) in (((2, :), (2, 3)), ((:, 2), (3, 2)))
+        pl = plot(rand(3, 5); layout)
+        @test size(pl.layout.grid) == grid && length(pl.subplots) == 5
+        @test all(sp -> length(sp.series_list) == 1, pl.subplots)
+    end
+end
+
 @testset "Plot title" begin
     pl = plot(
         rand(4, 8),
@@ -242,4 +250,19 @@ end
     pl = plot(map(i -> plot(plot(i .* (1:3)); title = "$i"), 1:2)..., link = :all)
     @test PlotsBase.xlims(pl[1]) == PlotsBase.xlims(pl[2])
     @test PlotsBase.ylims(pl[1]) == PlotsBase.ylims(pl[2])
+end
+
+@testset "grid sizes from a count of plots, explicit widths and heights" begin
+    ps = [plot(1:2) for _ in 1:5]
+    @test size(plot(ps...; layout = (:, 2)).layout.grid) == (3, 2)
+    @test size(plot(ps...; layout = (2, :)).layout.grid) == (2, 3)
+    pl = plot(rand(3, 5); layout = (5, 2, 3))
+    @test length(pl.subplots) == 5 && size(pl.layout.grid) == (2, 3)
+    pl = plot(rand(3, 2); layout = @layout([a{0.3w} b]))
+    PlotsBase.prepare_output(pl)
+    @test [w.value for w in pl.layout.widths] ≈ [0.3, 0.7]
+    pl = plot(rand(3, 2); layout = @layout([a{0.3h}; b]))
+    PlotsBase.prepare_output(pl)
+    @test [h.value for h in pl.layout.heights] ≈ [0.3, 0.7]
+    @test_throws "Cannot reuse existing layout" plot(rand(3, 2); layout = pl.layout)
 end

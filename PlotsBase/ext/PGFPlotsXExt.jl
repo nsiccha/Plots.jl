@@ -58,6 +58,7 @@ const _pgfplotsx_attrs = PlotsBase.merge_with_base_supported(
         :markerstrokewidth,
         :markerstrokecolor,
         :markerstrokealpha,
+        :markerstrokestyle,
         :fillrange,
         :fillcolor,
         :fillalpha,
@@ -100,6 +101,8 @@ const _pgfplotsx_attrs = PlotsBase.merge_with_base_supported(
         :gridalpha,
         :gridstyle,
         :gridlinewidth,
+        :border_width,
+        :tick_line_width,
         :legend_position,
         :legend_title,
         :colorbar,
@@ -211,9 +214,9 @@ const _pgfplotsx_markers = [
     :vline,
 ]
 const _pgfplotsx_scales = [:identity, :ln, :log2, :log10]
-PlotsBase.is_marker_supported(::PGFPlotsXBackend, shape::Shape) = true
+PlotsBase.is_marker_supported(::PGFPlotsXBackend, shape::Shape) = true  # COV_EXCL_LINE
 # any other keyword goes on to pgfplots
-PlotsBase.is_extra_kwarg_supported(::PGFPlotsXBackend, k) = true
+PlotsBase.is_extra_kwarg_supported(::PGFPlotsXBackend, k) = true  # COV_EXCL_LINE
 
 # additional constants
 const _pgfplotsx_series_ids = KW()
@@ -403,7 +406,6 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
                     "draw opacity" => alpha(cstr),
                 ),
                 "show background rectangle" => nothing,
-                "tight background" => nothing,
             )
         end
         for sp in plt.subplots
@@ -438,7 +440,7 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
                 "point meta max" => cbar_max,
                 "point meta min" => cbar_min,
                 "legend cell align" => "left",
-                "legend columns" => pgfx_legend_col(sp[:legend_column]),
+                "legend columns" => sp[:legend_column],
                 "title" => sp[:title],
                 "title style" => Options(
                     pgfx_get_title_pos(sp[:titlelocation])...,
@@ -678,12 +680,13 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
                 end
                 # add series annotations
                 anns = series[:series_annotations]
-                for (xi, yi, str, fnt) in EachAnn(anns, series[:x], series[:y])
+                for (i, (xi, yi, str, fnt)) in enumerate(EachAnn(anns, series[:x], series[:y]))
+                    pos = RecipesPipeline.is3d(sp) && series[:z] isa AVec ? (xi, yi, _cycle(series[:z], i)) : (xi, yi)
                     # a node at a NaN coordinate fails the LaTeX run
-                    isfinite(xi) && isfinite(yi) || continue
+                    all(isfinite, pos) || continue
                     pgfx_add_annotation!(
                         axis,
-                        (xi, yi),
+                        pos,
                         PlotText(str, fnt),
                         pgfx_thickness_scaling(series),
                     )
@@ -743,10 +746,13 @@ function pgfx_add_series!(::Val{:path}, axis, series_opt, series, series_func, o
         end
         # add fillrange
         if (sf = opt[:fillrange]) ≢ nothing && !isfilledcontour(series)
+            # an infinite fillrange goes to the edge of the plot area, where pgfplots leaves its points out
+            lo, hi = axis_limits(series[:subplot], RecipesPipeline.is3d(series) ? :z : :y)
+            edge(v) = isinf(v) && !ispolar(series) ? (v > 0 ? hi : lo) : v
             if sf isa Number || sf isa AVec
-                pgfx_fillrange_series!(axis, series, series_func, i, _cycle(sf, rng), rng)
+                pgfx_fillrange_series!(axis, series, series_func, i, edge.(_cycle(sf, rng)), rng)
             elseif sf isa Tuple
-                pgfx_fillrange_series!(axis, series, series_func, i, map(f -> _cycle(f, rng), sf), rng)
+                pgfx_fillrange_series!(axis, series, series_func, i, map(f -> edge.(_cycle(f, rng)), sf), rng)
             end
             if (
                     i == 1 &&
@@ -801,8 +807,8 @@ function pgfx_add_series!(::Val{:path}, axis, series_opt, series, series_func, o
         pgfx_add_legend!(axis, series, opt, k)
     end  # for segments
 
-    # get that last marker
-    if !isnothing(opt[:y]) && !any(isnan, opt[:y]) && opt[:markershape] isa AVec
+    # get that last marker, which the segments of a line stop short of
+    if !isnothing(opt[:y]) && !any(isnan, opt[:y]) && opt[:markershape] isa AVec && length(segments) < length(opt[:y])
         push!(
             axis,
             PGFPlotsX.PlotInc(  # additional plot
@@ -901,10 +907,11 @@ end
 
 function pgfx_add_series!(::Val{:mesh3d}, axis, series_opt, series, series_func, opt)
     PlotsBase.mesh3d_check_connections(opt[:connections])
-    ptable = if (cns = opt[:connections]) isa Tuple{Array, Array, Array}  # 0-based indexing
-        map((i, j, k) -> "$i $j $k\\\\", cns...)
+    ptable, face = if (cns = opt[:connections]) isa Tuple{Array, Array, Array}  # 0-based indexing
+        map((i, j, k) -> "$i $j $k", cns...), eachindex(cns[1])
     elseif cns isa AVec{<:Tuple{Vararg{Integer}}}  # 1-based indexing, other polygons split into triangles
-        ["$(c[1] - 1) $(c[n] - 1) $(c[n + 1] - 1)\\\\" for c in cns for n in 2:(length(c) - 1)]
+        ["$(c[1] - 1) $(c[n] - 1) $(c[n + 1] - 1)" for c in cns for n in 2:(length(c) - 1)],
+            [m for (m, c) in enumerate(cns) for _ in 3:length(c)]
     else
         """
         Argument connections has to be either a tuple of three arrays (0-based indexing)
@@ -913,12 +920,25 @@ function pgfx_add_series!(::Val{:mesh3d}, axis, series_opt, series, series_func,
             ArgumentError |>
             throw
     end
+    fill = if opt[:fill_z] ≡ nothing
+        ("patch table" => join(ptable .* "\\\\", "\n        "), "fill" => opt[:fillcolor])
+    else
+        # a color for each face, after a header, as pgfplots takes a first row that isn't numeric for one
+        rows = map(ptable, face) do t, m
+            c = single_color(get_fillcolor(series, m))
+            "$t rgb=$(red(c)),$(green(c)),$(blue(c))"
+        end
+        (
+            "patch table with point meta" => join(["i j k c"; rows] .* "\\\\", "\n        "),
+            "point meta" => "explicit symbolic",
+            "mesh/color input" => "explicit",
+        )
+    end
     push!(
         series_opt,
         "patch" => nothing,
         "table/row sep" => "\\\\",
-        "patch table" => join(ptable, "\n        "),
-        "fill" => opt[:fillcolor],
+        fill...,
         "faceted color" => opt[:linecolor],
         "opacity" => something(get_fillalpha(series), 1.0),
         "draw opacity" => something(get_linealpha(series), 1.0),
@@ -953,7 +973,12 @@ end
 function pgfx_add_series!(::Val{:contour3d}, axis, series_opt, series, series_func, opt)
     contour_opt = Options("labels" => opt[:contour_labels])
     # pgfplots maps the levels on the colormap of the axis unless the lines have a color of their own
-    (lc = opt[:linecolor]) isa Colorant && push!(contour_opt, "draw color" => lc)
+    if (lc = opt[:linecolor]) isa Colorant
+        push!(contour_opt, "draw color" => lc)
+    else
+        key = PlotsBase.contour_key_color(series, get_clims(series[:subplot], series))
+        push!(series_opt, "legend image post style" => Options("draw" => key))
+    end
     push!(series_opt, "contour prepared" => contour_opt)
     push!(
         axis,
@@ -1109,23 +1134,25 @@ pgfx_get_marker(k::Symbol) = get(
 pgfx_get_xguide_pos(k::AbstractString) = pgfx_get_xguide_pos(Symbol(k))
 pgfx_get_xguide_pos(k::Symbol) = get(
     (
-        top = "at={(0.5,1)},above,",
-        right = "at={(ticklabel* cs:1.02)}, anchor=west,",
-        left = "at={(ticklabel* cs:-0.02)}, anchor=east,",
+        top = "at={(0.5,1)},above",
+        bottom = "at={(0.5,0)},below",
+        right = "at={(ticklabel* cs:1.02)}, anchor=west",
+        left = "at={(ticklabel* cs:-0.02)}, anchor=east",
     ),
     k,
-    "at={(ticklabel cs:0.5)}, anchor=near ticklabel",
+    nothing,
 )
 
 pgfx_get_yguide_pos(k::AbstractString) = pgfx_get_yguide_pos(Symbol(k))
 pgfx_get_yguide_pos(k::Symbol) = get(
     (
         top = "at={(ticklabel* cs:1.02)}, anchor=south",
-        right = "at={(1,0.5)},below,",
-        bottom = "at={(ticklabel* cs:-0.02)}, anchor=north,",
+        right = "at={(1,0.5)},below",
+        left = "at={(0,0.5)},above",
+        bottom = "at={(ticklabel* cs:-0.02)}, anchor=north",
     ),
     k,
-    "at={(ticklabel cs:0.5)}, anchor=near ticklabel",
+    nothing,
 )
 
 pgfx_get_legend_pos(k::AbstractString) = pgfx_get_legend_pos(Symbol(k))
@@ -1213,7 +1240,7 @@ function pgfx_get_legend_style(sp)
 end
 
 pgfx_get_colorbar_pos(k::AbstractString) = pgfx_get_colorbar_pos(Symbol(k))
-pgfx_get_colorbar_pos(b::Bool) = ""
+pgfx_get_colorbar_pos(b::Bool) = ""  # COV_EXCL_LINE
 pgfx_get_colorbar_pos(s::Symbol) =
     get((left = " left", bottom = " horizontal", top = " horizontal"), s, "")
 
@@ -1284,7 +1311,7 @@ pgfx_arrow(arr, args...) = "every arrow/.append style={$(pgfx_arrow_tips(arr, ar
 # pgfplots draws no `quiver` on a log axis, so arrows there are drawn as paths with arrow tips
 pgfx_quiver_axes(sp) = all(l -> sp[get_attr_symbol(l, :axis)][:scale] ≡ :identity, (:x, :y, :z))
 
-pgfx_arrow_tips(::Nothing, args...) = "-"
+pgfx_arrow_tips(::Nothing, args...) = "-"  # COV_EXCL_LINE
 function pgfx_arrow_tips(arr::Arrow, side = arr.side)
     components = ""
     arrow_head = "{Stealth[scale length = $(arr.headlength), scale width = $(arr.headwidth)"
@@ -1369,9 +1396,6 @@ function pgfx_linestyle(linewidth::Real, color, α = 1, linestyle = :solid)
     )
 end
 
-pgfx_legend_col(s::Symbol) = s ≡ :horizontal ? -1 : 1
-pgfx_legend_col(n) = n
-
 function pgfx_linestyle(plotattributes, i = 1)
     lw = pgfx_thickness_scaling(plotattributes) * get_linewidth(plotattributes, i)
     lc = single_color(get_linecolor(plotattributes, i))
@@ -1392,13 +1416,13 @@ pgfx_font(fontsize::Nothing, thickness_scaling = 1, font = "\\selectfont") = cur
 
 pgfx_should_add_to_legend(series::Series) =
     series.plotattributes[:primary] &&
+    !isfilledcontour(series) &&
     series.plotattributes[:seriestype] ∉ (
     :hexbin,
     :bins2d,
     :histogram2d,
     :hline,
     :vline,
-    :contour,
     :contourf,
     :contour3d,
     :heatmap,
@@ -1414,10 +1438,11 @@ function pgfx_marker(plotattributes, i = 1)
         single_color(get_markercolor(plotattributes, i)),
         get_markeralpha(plotattributes, i),
     )
-    cstr_stroke = plot_color(
-        get_markerstrokecolor(plotattributes, i),
-        get_markerstrokealpha(plotattributes, i),
-    )
+    # pgfplots draws these marks as lines only, which take the marker color as on the other backends
+    cstr_stroke = shape in (:cross, :xcross, :+, :x, :hline, :vline) ? cstr : plot_color(
+            get_markerstrokecolor(plotattributes, i),
+            get_markerstrokealpha(plotattributes, i),
+        )
     mark_size =
         pgfx_thickness_scaling(plotattributes) *
         0.75 *
@@ -1616,8 +1641,10 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
         opt,
         "scaled $(letter) ticks" => "false",
         "$(letter)label" => PlotsBase.get_guide(axis),
-        "$(letter) tick style" =>
+        "$(letter) tick style" => merge(
             Options("color" => color(tick_color), "opacity" => alpha(tick_color)),
+            (w = axis[:tick_line_width]) ≡ :auto ? Options() : Options("line width" => pgfx_thickness_scaling(sp) * w),
+        ),
         "$(letter) tick label style" => Options(
             "color" => color(tick_color),
             "opacity" => alpha(tick_color),
@@ -1628,23 +1655,23 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
     # set to supported framestyle
     framestyle = pgfx_framestyle(sp[:framestyle] == false ? :none : sp[:framestyle])
 
-    # axis label position
-    labelpos = if letter ≡ :x
+    # a guide by its tick labels is placed along them by its alignment, one moved to another side by `guide_position`
+    ticks_side = letter ≡ :x ? (axis[:mirror] ? :top : :bottom) : (axis[:mirror] ? :right : :left)
+    labelpos = if axis[:guide_position] ≡ ticks_side || RecipesPipeline.is3d(sp)
+        nothing
+    elseif letter ≡ :x
         pgfx_get_xguide_pos(axis[:guide_position])
     elseif letter ≡ :y
         pgfx_get_yguide_pos(axis[:guide_position])
-    else
-        ""
     end
+    along = "{(ticklabel cs:$(letter ≡ :y ? get((bottom = 0, top = 1), axis[:guide_font_valign], 0.5) : get((left = 0, right = 1), axis[:guide_font_halign], 0.5)))}"
 
     # add label font
     cstr = plot_color(axis[:guide_font_color])
     push!(
         opt,
         "$(letter)label style" => Options(
-            labelpos => nothing,
-            "at" => "{(ticklabel cs:$(letter ≡ :y ? get((bottom = 0, top = 1), axis[:guide_font_valign], 0.5) : get((left = 0, right = 1), axis[:guide_font_halign], 0.5)))}",
-            "anchor" => "near ticklabel",
+            (labelpos ≡ nothing ? ("at" => along, "anchor" => "near ticklabel") : (labelpos => nothing,))...,
             "font" => pgfx_font(axis[:guide_font_size], pgfx_thickness_scaling(sp)),
             "color" => cstr,
             "draw opacity" => alpha(cstr),
@@ -1690,6 +1717,14 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
         end
     end
     push!(opt, "$(letter)min" => lims[1], "$(letter)max" => lims[2])
+    # pgfplots fails with "Dimension too large" for points far outside the axis, those are left out
+    if !is_log_scale && !ispolar(sp) && !RecipesPipeline.is3d(sp) && all(isfinite, lims)
+        lo, hi = lims .+ (-10, 10) .* (lims[2] - lims[1])
+        outside(v) = v isa Real && isfinite(v) && !(lo ≤ v ≤ hi)
+        if any(s -> (v = s[letter]) isa AbstractArray && any(outside, v), series_list(sp))
+            push!(opt, "restrict $letter to domain" => "$lo:$hi", "unbounded coords" => "jump")
+        end
+    end
 
     if axis[:ticks] ∉ (nothing, false, :none, :native) && framestyle ≢ :none
         vals, labs =
@@ -1810,7 +1845,7 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
             "{draw opacity = 0}"
         else
             ls = pgfx_linestyle(
-                pgfx_thickness_scaling(sp),
+                pgfx_thickness_scaling(sp) * ((w = axis[:border_width]) ≡ :auto ? 1 : w),
                 axis[:foreground_color_border],
                 1,
             )

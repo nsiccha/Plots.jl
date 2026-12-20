@@ -14,8 +14,8 @@
 [![CI](https://github.com/JuliaPlots/Plots.jl/actions/workflows/ci.yml/badge.svg?branch=v2)](
   https://github.com/JuliaPlots/Plots.jl/actions?query=workflow%3Aci
 )
-[![PkgEval](https://juliaci.github.io/NanosoldierReports/pkgeval_badges/P/Plots.svg)](
-  https://juliaci.github.io/NanosoldierReports/pkgeval_badges/report.html
+[![PkgEval](https://perf.julialang.org/badges/pkgeval/Plots.svg)](
+  https://perf.julialang.org/?tab=eco-pkgeval&pkg=Plots
 )
 [![project chat](https://img.shields.io/badge/zulip-join_chat-brightgreen.svg)](
   https://julialang.zulipchat.com/#narrow/stream/236493-plots
@@ -24,8 +24,8 @@
 [![Codecov](https://codecov.io/gh/JuliaPlots/Plots.jl/branch/v2/graph/badge.svg)](
   https://codecov.io/gh/JuliaPlots/Plots.jl/tree/v2
 )
-[![Plots DL](https://img.shields.io/badge/dynamic/json?url=http%3A%2F%2Fjuliapkgstats.com%2Fapi%2Fv1%2Fmonthly_downloads%2FPlots&query=total_requests&suffix=%2Fmonth&label=Downloads)](
- https://juliapkgstats.com/pkg/Plots
+[![Plots DL](https://perf.julialang.org/badges/downloads/Plots.svg)](
+  https://perf.julialang.org/package/Plots
 )
 
 This is the DOI for all Versions, please follow the link to get the DOI for a specific version:<br>

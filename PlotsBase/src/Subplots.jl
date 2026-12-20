@@ -24,7 +24,7 @@ using ..Ticks
 mutable struct Subplot{T <: AbstractBackend} <: AbstractLayout
     parent::AbstractLayout
     series_list::Vector{Series}  # arguments for each series
-    primary_series_count::Int    # Number of primary series in the series list
+    primary_series_count::Int    # Index of the last primary series, counted across twins
     minpad::Tuple                # leftpad, toppad, rightpad, bottompad
     bbox::BoundingBox            # the canvas area which is available to this subplot
     plotarea::BoundingBox        # the part where the data goes
@@ -76,7 +76,7 @@ Commons.plotarea(sp::Subplot) = sp.plotarea
 Commons.plotarea!(sp::Subplot, bbox::BoundingBox) = (sp.plotarea = bbox)
 
 Base.size(sp::Subplot) = (1, 1)
-Base.length(sp::Subplot) = 1
+Base.length(sp::Subplot) = 1  # COV_EXCL_LINE
 Base.getindex(sp::Subplot, r::Int, c::Int) = sp
 
 RecipesPipeline.is3d(sp::Subplot) = string(sp.attr[:projection]) == "3d"
@@ -155,6 +155,8 @@ function _update_subplot_periphery(sp::Subplot, anns::AVec)
     # handle legend/colorbar
     sp.attr[:legend_position] = Commons.convert_legend_value(sp.attr[:legend_position])
     sp.attr[:colorbar] = Commons.convert_legend_value(sp.attr[:colorbar])
+    (c = sp.attr[:legend_column]) isa Integer ||
+        throw(ArgumentError("`legend_column` takes a number of columns, `-1` for one row, got $(repr(c))"))
     if sp.attr[:colorbar] ≡ :legend
         sp.attr[:colorbar] = sp.attr[:legend_position]
     end

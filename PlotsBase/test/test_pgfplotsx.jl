@@ -21,6 +21,7 @@ with(:pgfplotsx) do
         _, output = create_plot(1:5; size = (560, 360))
         axis_size(key) = Regex("(?:\\[|, )" * key * "=\\{[^}]+\\}")
         tex = String(output)
+        @test !occursin("tight background", tex)
         @test occursin(axis_size("width"), tex)
         @test occursin(axis_size("height"), tex)
 
@@ -47,7 +48,7 @@ with(:pgfplotsx) do
             1:5;
             extra_kwargs = Dict(
                 :plot => Dict(
-                    :omit => :tight_background,
+                    :omit => :show_background_rectangle,
                     :add => raw"\coordinate (extra) at (0,0);",
                 ),
                 :subplot => Dict(:omit => ["width", "not an option"], "width" => "5cm"),
@@ -59,8 +60,8 @@ with(:pgfplotsx) do
         picture = only(filter(l -> startswith(l, raw"\begin{tikzpicture}"), lines))
         axis = only(filter(l -> startswith(l, raw"\begin{axis}"), lines))
         series = only(filter(l -> startswith(lstrip(l), raw"\addplot["), lines))
-        @test !occursin("tight background", picture)
-        @test occursin("show background rectangle", picture)
+        @test !occursin("show background rectangle", picture)
+        @test occursin("background rectangle/.style", picture)
         @test occursin(raw"\coordinate (extra) at (0,0);", tex)
         @test !occursin(axis_size("width"), axis)
         @test occursin(axis_size("height"), axis)
@@ -193,6 +194,18 @@ with(:pgfplotsx) do
         @test split(table, r"\\\\\s*"; keepempty = false) == ["0 1 2", "0 2 3", "1 4 2"]
     end
 
+    @testset "mesh3d colored face by face (#3480)" begin
+        pl = mesh3d(
+            [0, 1, 1, 0, 2], [0, 0, 1, 1, 0], zeros(5);
+            connections = [(1, 2, 3, 4), (2, 5, 3)], fill_z = [1, 2], fillcolor = cgrad([:red, :blue]),
+        )
+        opt = only(filter(c -> c isa PGFPlotsX.Plot, first(get_pgf_axes(pl)).contents)).options
+        @test split(opt["patch table with point meta"], r"\\\\\s*"; keepempty = false) ==
+            ["i j k c", "0 1 2 rgb=1.0,0.0,0.0", "0 2 3 rgb=1.0,0.0,0.0", "1 4 2 rgb=0.0,0.0,1.0"]
+        @test opt["point meta"] == "explicit symbolic"
+        @test !haskey(opt, "fill")
+    end
+
     @testset "Surface of matrix x and y" begin
         u, v = range(0, 2π, 6), range(0, π, 4)
         X, Y, Z = [cos(a) * sin(b) for b in v, a in u], [sin(a) * sin(b) for b in v, a in u], [cos(b) for b in v, a in u]
@@ -289,6 +302,12 @@ with(:pgfplotsx) do
         @test marker.options["mark"] == "*"
         @test marker.options["mark options"]["color"] == RGBA{Float64}(colorant"green", 0.8)
         @test marker.options["mark options"]["line width"] == 0.75 # 1px is 0.75pt
+    end
+
+    @testset "Marks drawn as lines take the marker color" begin
+        pl = scatter(1:2, [1 2; 2 1]; m = [:x :circle], c = [:red :blue], msc = :black)
+        plots = filter(x -> x isa PGFPlotsX.Plot, first(get_pgf_axes(pl)).contents)
+        @test [p["mark options"]["color"] for p in plots] == [RGBA(1, 0, 0, 1), RGBA(0, 0, 0, 1)]
     end
 
     @testset "Plot in pieces" begin
@@ -418,6 +437,13 @@ with(:pgfplotsx) do
         axis = first(get_pgf_axes(heatmap(1:4, 1:4, rand(4, 4); aspect_ratio = :equal, xlims = (0.5, 4.5))))
         @test axis["unit vector ratio"] == "1 1" && axis["unit rescale keep size"] == "false"
         @test !haskey(first(get_pgf_axes(plot(1:3))).options.dict, "unit vector ratio")
+    end
+
+    @testset "Axis line and tick widths (#1099, #4261)" begin
+        axis = first(get_pgf_axes(plot(1:2; border_width = 2, tick_line_width = 3)))
+        @test axis["x axis line style"]["line width"] == 2
+        @test axis["y tick style"]["line width"] == 3
+        @test !haskey(first(get_pgf_axes(plot(1:2)))["y tick style"].dict, "line width")
     end
 
     @testset "Colorbar style" begin
@@ -686,6 +712,16 @@ with(:pgfplotsx) do
         @test first(filter(x -> x isa PGFPlotsX.Plot, first(get_pgf_axes(pl)).contents))["pattern"] == "north east lines"
     end
 
+    @testset "Infinite fillrange (#4075)" begin
+        function fill_y(fr)
+            pl = plot([1, 2], [1, 1]; fillrange = fr, ylims = (0, 2))
+            return [c.data[2] for c in first(filter(x -> x isa PGFPlotsX.Plot, first(get_pgf_axes(pl)).contents)).data.data]
+        end
+        @test fill_y(Inf) == [1, 1, 2, 2, 1]
+        @test fill_y(-Inf) == [1, 1, 0, 0, 1]
+        @test fill_y((0.5, Inf)) == [0.5, 0.5, 2, 2, 0.5]
+    end
+
     @testset "Markers and Paths" begin
         pl = plot(
             5 .- ones(9),
@@ -696,6 +732,18 @@ with(:pgfplotsx) do
         axis_contents = first(get_pgf_axes(pl)).contents
         plots = filter(x -> x isa PGFPlotsX.Plot, axis_contents)
         @test length(plots) == 9
+    end
+
+    @testset "series annotations of a 3d plot" begin
+        pl = scatter3d([0, 1, 0], [0, 0, 1], [0, 1, 2]; series_annotations = ["A", "B", "C"])
+        @test occursin("(axis cs:0.0,1.0,2.0) {C}", sprint(show, MIME("application/x-tex"), pl))
+    end
+
+    @testset "a marker for each point" begin
+        marks(pl) = [m[1] for m in eachmatch(r"mark=\{([a-z*0-9]+)\}", sprint(show, MIME("application/x-tex"), pl))]
+        shapes = [:circle, :rect, :utriangle]
+        @test marks(scatter([1, 2, 3], [1, 2, 1]; markershape = shapes)) == ["*", "square*", "triangle*"]
+        @test marks(plot([1, 2, 3], [1, 2, 1]; markershape = shapes)) == ["*", "square*", "triangle*"]
     end
 
     @testset "Groups and Subplots" begin
@@ -824,6 +872,23 @@ with(:pgfplotsx) do
         @test guide_at(:y; yguide_font_valign = :bottom) == "0"
         @test guide_at(:y) == "0.5"
         @test guide_at(:x; xguide_font_halign = :right) == "1"
+
+        # `guide_position` moves a guide away from its tick labels, unless they are on that side
+        label_at(letter; kw...) = match(
+            Regex("$(letter)label style=\\{(.*?), font="),
+            sprint(show, MIME("application/x-tex"), plot(1:3; xguide = "x", yguide = "y", kw...)),
+        ).captures[1]
+        @test label_at(:x; xguide_position = :top) == "at={(0.5,1)},above"
+        @test label_at(:y; yguide_position = :right) == "at={(1,0.5)},below"
+        @test label_at(:x; xmirror = true, xguide_position = :bottom) == "at={(0.5,0)},below"
+        @test guide_at(:x; xmirror = true, xguide_position = :top) == "0.5"
+    end
+
+    @testset "Points far outside the limits (#685)" begin
+        axis = first(get_pgf_axes(plot(1:100; ylims = (0, 1))))
+        @test axis["restrict y to domain"] == "-10:11" && axis["unbounded coords"] == "jump"
+        @test !haskey(axis.options.dict, "restrict x to domain")
+        @test !haskey(first(get_pgf_axes(plot(1:100))).options.dict, "restrict y to domain")
     end
 
     @testset "Empty series" begin
@@ -876,5 +941,18 @@ with(:pgfplotsx) do
         @test pl1_tex[findfirst(yreg, pl1_tex)] == "ylabel={diameter (\$\\mathrm{m}\$)}"
         @test pl2_tex[findfirst(yreg, pl2_tex)] ==
             "ylabel={\$\\mathrm{m}\\,\\mathrm{s}^{-2}\$}"
+    end
+end
+
+@testset "PGFPlotsX plot titles, arrows, log surfaces, contour levels, fills and power labels" begin
+    with(:pgfplotsx) do
+        tex(args...; kw...) = String(last(create_plot(args...; kw...)))
+        @test occursin("{Big title}", tex(plot(1:3), plot(1:3); plot_title = "Big title"))
+        @test all(side -> occursin("Stealth", tex(1:3; arrow = arrow(:closed, side))), (:head, :tail, :both))
+        r = 1:3
+        @test occursin("thisrow{meta}", tex(r, r, (x, y) -> x + y; seriestype = :surface, colorbar_scale = :log10))
+        @test occursin("levels={-0.5,0.0,0.5}", tex(r, r, (x, y) -> x * y; seriestype = :contourf, levels = [-0.5, 0, 0.5]))
+        @test count("addplot", tex(1:3; fillrange = (0, [2, 2, 2]))) == count("addplot", tex(1:3, 1:3, 1:3; fillrange = 0)) == 2
+        @test occursin("yticklabels={{10^{1},10^{2}}}", tex(1:3; yscale = :log10, yticks = ([1, 2], ["10^1", "10^2"])))
     end
 end

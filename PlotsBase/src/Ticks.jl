@@ -11,13 +11,16 @@ const DEFAULT_MINOR_TICKS = Ref(4)  # 4 ticks -> 5 intervals
 
 # `(ticks, viewmin, viewmax)`: `n` ticks only fit the wider span `viewmin, viewmax`, which
 # `axis_limits` expands the limits to, else the outermost ticks are clipped
-optimize_int_ticks(smin, smax, n::Int; scale = :identity) =
-    optimize_ticks(smin, smax; k_min = n, k_max = n, k_ideal = n, strict_span = false, scale)
+function optimize_int_ticks(smin, smax, n::Int; scale = :identity)
+    n > 1 && return optimize_ticks(smin, smax; k_min = n, k_max = n, k_ideal = n, strict_span = false, scale)
+    ticks, = optimize_ticks(smin, smax; scale)
+    return (n < 1 ? empty(ticks) : [argmin(t -> abs(t - (smin + smax) / 2), ticks)]), smin, smax
+end
 
-ticks_type(ticks::AVec{<:Real}) = :ticks
-ticks_type(ticks::AVec{<:AbstractString}) = :labels
-ticks_type(ticks::Tuple{<:Union{AVec, Tuple}, <:Union{AVec, Tuple}}) = :ticks_and_labels
-ticks_type(ticks) = :invalid
+ticks_type(ticks::AVec{<:Real}) = :ticks  # COV_EXCL_LINE
+ticks_type(ticks::AVec{<:AbstractString}) = :labels  # COV_EXCL_LINE
+ticks_type(ticks::Tuple{<:Union{AVec, Tuple}, <:Union{AVec, Tuple}}) = :ticks_and_labels  # COV_EXCL_LINE
+ticks_type(ticks) = :invalid  # COV_EXCL_LINE
 
 # get_ticks from axis symbol :x, :y, or :z
 
@@ -33,13 +36,16 @@ _has_ticks(v::AVec) = !isempty(v)
 _has_ticks(t::Tuple{AVec, AVec}) = !isempty(t[1])
 _has_ticks(s::Symbol) = s ≢ :none
 _has_ticks(b::Bool) = b
-_has_ticks(::Nothing) = false
-_has_ticks(::Any) = true
+_has_ticks(::Nothing) = false  # COV_EXCL_LINE
+_has_ticks(::Any) = true  # COV_EXCL_LINE
 
 _transform_ticks(ticks, axis) = ticks
 _transform_ticks(ticks::AbstractArray{T}, axis) where {T <: Dates.TimeType} =
     Dates.value.(ticks)
-_transform_ticks(ticks::NTuple{2, Any}, axis) = (_transform_ticks(ticks[1], axis), ticks[2])
+function _transform_ticks(ticks::NTuple{2, Any}, axis)
+    t = _transform_ticks(ticks[1], axis)
+    return (t isa Tuple ? first(t) : t, ticks[2])
+end
 
 function num_minor_intervals(axis, step = nothing)
     n_ticks = axis[:minorticks]

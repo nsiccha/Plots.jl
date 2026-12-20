@@ -75,20 +75,21 @@ end
         @test d == [3, 2, 4, 3]
         @test all(w .≈ 1)
 
+        # `num_edges_nodes` is set for these tests only, so it goes without a warning
         with_logger(ConsoleLogger(stderr, Logging.Debug)) do
-            pl = graphplot(g)
+            pl = graphplot(g; warn_on_unsupported = false)
             @test first(pl.series_list)[:extra_kwargs][:num_edges_nodes] == (2, 7)
 
             add_edge!(g, 6, 7)
             @test g.ne == 3
-            pl = graphplot(g)
+            pl = graphplot(g; warn_on_unsupported = false)
             @test first(pl.series_list)[:extra_kwargs][:num_edges_nodes] == (3, 7)
 
             # old behavior (see issue), can be recovered using `trim=true`
             g = SimpleGraph(7)
             add_edge!(g, 2, 3)
             add_edge!(g, 3, 4)
-            pl = graphplot(g; trim = true)
+            pl = graphplot(g; trim = true, warn_on_unsupported = false)
             @test first(pl.series_list)[:extra_kwargs][:num_edges_nodes] == (2, 4)
         end
     end
@@ -162,6 +163,26 @@ end
         @test graphplot(path_graph(3); x, y = x, z = x, dim = 3) isa PlotsBase.Plot
     end
 
+    @testset "5248" begin
+        A = zeros(Int, 7, 7)
+        for (s, d) in ((1, 2), (1, 3), (2, 4), (2, 5), (3, 6), (3, 7))
+            A[s, d] = 1
+        end
+        # the root of a `:tree` layout is on the side given by `root`, as for `:buchheim`
+        for root in (:top, :bottom, :left, :right)
+            nodes = graphplot(A; method = :tree, root, rng = StableRNG(1))[1].series_list[end]
+            x, y = nodes[:x], nodes[:y]
+            side = (top = y[1] > maximum(y[2:end]), bottom = y[1] < minimum(y[2:end]), left = x[1] < minimum(x[2:end]), right = x[1] > maximum(x[2:end]))
+            @test side[root]
+        end
+    end
+
+    @testset "5242" begin
+        x = [0.0, 1.0, 2.0]
+        @test PlotsBase.RecipesPipeline.is3d(graphplot(path_graph(3); x, y = x, z = x)[1])
+        @test !PlotsBase.RecipesPipeline.is3d(graphplot(path_graph(3); x, y = x)[1])
+    end
+
     @testset "5244 5245 5252 5279 5265 5239" begin
         g = [0 1 1; 1 0 1; 1 1 0]
         # nodes without a name keep their size
@@ -186,11 +207,45 @@ end
         @test plot(TreePlot(Leaf5239())) isa PlotsBase.Plot
     end
 
+    @testset "5287" begin
+        widths(; kw...) = [
+            maximum(s[:x]) - minimum(s[:x]) for s in graphplot(
+                    [0 1 1; 1 0 1; 1 1 0]; names = ["a", "bbbbbbbb", "cc"], nodeshape = :rect, curves = false, kw...,
+                )[1].series_list if s[:seriestype] ≡ :shape
+        ]
+        @test !allequal(widths())
+        w = widths(; fit_names = false)
+        @test all(≈(first(w)), w)
+        @test widths(; fit_names = false, nodesize = 0.2) ≈ 2w
+    end
+
     @testset "tree layout of a graph with a cycle" begin
         # the edges against the tree loop around, with more points than the others
         g = [0 1 1 0; 0 0 1 1; 0 0 0 1; 1 0 0 0]
         for seed in 1:4
             @test graphplot(g; method = :tree, root = :left, rng = StableRNG(seed)) isa PlotsBase.Plot
+        end
+    end
+
+    @testset "spectral layout in 2d and 3d" begin
+        for (n, dim) in ((3, 2), (4, 3))
+            x, y, z = GraphRecipes.spectral_graph(Matrix(adjacency_matrix(cycle_graph(n))); dim)
+            @test length(x) == n && (z ≡ nothing) == (dim == 2)
+        end
+        @test graphplot([0 1 1; 1 0 1; 1 1 0]; method = :spectral) isa PlotsBase.Plot
+    end
+
+    @testset "edge labels, self edges and 3d layouts" begin
+        A = [0 1 1; 1 0 1; 1 1 0]
+        labels = ["" "a" "b"; "a" "" "c"; "b" "c" ""]
+        for edgelabel in (labels, vec(labels))  # a matrix, or its entries in a vector
+            @test sort([ann[3].str for ann in graphplot(A; edgelabel)[1][:annotations]]) == ["a", "b", "c"]
+        end
+        @test length(plot(complete_graph(3))[1].series_list) == length(graphplot(complete_graph(3))[1].series_list)
+        pl = graphplot([[1, 2], [1]]; names = ["a", "b"], nodeshape = :circle, self_edge_size = 0.25)
+        @test show(devnull, MIME("image/png"), pl) isa Nothing
+        for method in (:spring, :sfdp)
+            @test graphplot(A; dim = 3, method)[1][1][:z] ≢ nothing
         end
     end
 end
@@ -287,4 +342,12 @@ cd(joinpath(@__DIR__, "..", "..", "assets", "GraphRecipes")) do
     @testset "README" begin
         @plottest julia_logo_pun() "readme_julia_logo_pun.png" popup = !isci() tol = itol()
     end
+end
+
+@testset "graph inputs and self edges on circles" begin
+    @test GraphRecipes.get_source_destiny_weight([0 1; 2 0]) == ([1, 2], [2, 1], [1, 2])
+    @test GraphRecipes.get_adjacency_list([0 1; 1 0]) == [[2], Int[]]  # one edge, undirected
+    @test_throws "same length" GraphRecipes.get_source_destiny_weight([1, 2], [1])
+    @test_throws "same length" GraphRecipes.get_source_destiny_weight([1, 2], [1, 2], [1])
+    @test length(graphplot([1 1; 1 0]; nodeshape = :circle, self_edge_size = 0.2).series_list) == 6
 end

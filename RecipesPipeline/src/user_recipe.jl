@@ -170,7 +170,7 @@ end
 end
 
 # helper function to ensure relevant attributes are wrapped by Surface
-function wrap_surfaces!(plotattributes, args...) end
+function wrap_surfaces!(plotattributes, args...) end  # COV_EXCL_LINE
 wrap_surfaces!(plotattributes, x::AMat, y::AMat, z::AMat) = wrap_surfaces!(plotattributes)
 wrap_surfaces!(plotattributes, x::AVec, y::AVec, z::AMat) = wrap_surfaces!(plotattributes)
 wrap_surfaces!(plotattributes, x::AVec, y::AVec, z::Surface) =
@@ -312,6 +312,7 @@ end
 
 # list of tuples
 @recipe f(v::AVec{<:Tuple}) = unzip(v)
+@recipe f(vs::AVec{<:AVec{<:Tuple}}) = unzip(unzip.(vs))
 @recipe f(tup::Tuple) = [tup]
 
 # list of NamedTuples

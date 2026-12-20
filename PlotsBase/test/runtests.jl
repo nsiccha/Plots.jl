@@ -33,6 +33,7 @@ import FreeType  # for `unicodeplots`
 import LibGit2
 import Aqua
 import JSON
+import Zlib_jll
 
 using VisualRegressionTests
 using RecipesPipeline
@@ -111,6 +112,7 @@ else
         "shorthands",
         "recipes",
         "unitful",
+        "dynamicquantities",
         "hdf5plots",
         "pgfplotsx",
         "plotly",

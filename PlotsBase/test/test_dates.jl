@@ -60,3 +60,18 @@ end
     @test xs[[1, 2, 4, 5]] == Dates.value.(x[[1, 2, 4, 5]])
     @test PlotsBase.xlims(pl)[2] ≥ Dates.value(DateTime(2017, 1, 15))
 end
+
+@testset "missing dates are gaps" begin
+    x = [Date(2017, 1, 1), missing, Date(2017, 1, 10)]
+    xs = plot(x, 1:3)[1][1][:x]
+    @test isnan(xs[2]) && xs[[1, 3]] == Dates.value.(x[[1, 3]])
+end
+
+weeks(x) = "week $(round(Int, x))"
+PlotsBase.formatter_ticks(::typeof(weeks), amin, amax) = (t = ceil(amin):2:amax; (collect(t), weeks.(t)))
+@testset "a formatter can give the ticks of its type (#3475)" begin
+    pl = plot(1:10; xformatter = weeks)
+    PlotsBase.prepare_output(pl)
+    @test PlotsBase.get_ticks(pl[1], pl[1][:xaxis]) == (1:2:9, ["week 1", "week 3", "week 5", "week 7", "week 9"])
+end
+Base.delete_method(which(PlotsBase.formatter_ticks, (typeof(weeks), Any, Any)))

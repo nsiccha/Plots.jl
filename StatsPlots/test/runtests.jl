@@ -123,6 +123,9 @@ end
 @testset "histogram" begin
     data = randn(StableRNG(1337), 1_000)
     @test 0.2 < StatsPlots.wand_bins(data) < 0.4
+    # without truncation, points outside the grid count in its end bins
+    @test StatsPlots.linbin([-1.0, 0.5, 2.0], range(0, 1, length = 3); t_run = false) == [1, 1, 1]
+    @test StatsPlots.linbin([-1.0, 0.5, 2.0], range(0, 1, length = 3)) == [0, 1, 0]
 end
 
 @testset "distributions" begin
@@ -174,6 +177,15 @@ end
     dist = Gamma(2)
     scatter(dist, leg = false)
     bar!(dist, func = cdf, alpha = 0.3)
+end
+
+@testset "mixtures and vectors of distributions" begin
+    with(:gr) do
+        m = MixtureModel([Normal(0, 1), Normal(3, 1)])
+        @test length(plot(m)[1].series_list) == 2  # one per component
+        @test length(plot(m; components = false)[1].series_list) == 1
+        @test length(plot([Normal(), Poisson(3)])[1].series_list) == 2
+    end
 end
 
 @testset "ordinations" begin
@@ -228,6 +240,25 @@ end
         @test colordiff(c[3], e[1][3][:linecolor]) == 0.0
     end
 
+    @testset "options" begin
+        y = reshape(1.0:50, 10, 5)
+        with(:gr) do
+            s = errorline(1:10, y; centertype = :median, errortype = :percentile, percentiles = [10, 90])[1][1]
+            @test s[:y] == vec(median(y; dims = 2))
+            @test [s[:fillrange][1][1], s[:fillrange][2][1]] ≈ percentile(y[1, :], [10, 90])
+            @test errorline(y)[1][1][:x] == 1:10
+            @test errorline(1:5, y)[1][1][:x] == 1:5  # y transposed to match x
+            sticks = errorline(1:10, y; errorstyle = :stick, secondarycolor = :red)[1].series_list
+            @test length(sticks) == 11 && sticks[2][:linecolor] == plot_color(:red)
+            @test length(errorline(1:10, y; errorstyle = :plume, numsecondarylines = 2)[1].series_list) == 3
+            @test length(errorline(1:10, cat(y, y; dims = 3); groupcolor = :red)[1].series_list) == 2
+            @test_throws "2 colors given for a matrix with 3 groups" errorline(1:10, cat(y, y, y; dims = 3); groupcolor = [:red, :blue])
+            @test_throws "Invalid error type" errorline(1:10, y; errortype = :foo)
+            @test_throws "Invalid error style" errorline(1:10, y; errorstyle = :foo)
+            @test_throws "Size of x and y do not match" errorline(1:3, y)
+        end
+    end
+
     @testset "example" begin
         rng = StableRNG(1337)
         x = 1:10
@@ -277,6 +308,10 @@ end
     pl = marginalhist(rand(rng, 100), rand(rng, 100))
     @test show(devnull, pl) isa Nothing
     @test first(xlims(pl[3])) == 0  # the right histogram lies along y
+    for f in (marginalhist, marginalscatter, marginalkde)
+        pl = f(randn(rng, 100), randn(rng, 100); aspect_ratio = 1)
+        @test [sp[:aspect_ratio] for sp in pl.subplots] == [:auto, 1, :auto]
+    end
 end
 
 @testset "marginalscatter" begin
@@ -309,6 +344,8 @@ end
     violin(y, show_median = true)
     violin(y, quantiles = [0.1, 0.5, 0.9], linecolor = :white, linewidth = 3)
     violin(y, quantiles = 3, show_mean = true)
+    # one category for each column, as in the tutorial
+    @test show(devnull, violin(["a" "b"], rand(StableRNG(1337), 100, 2))) isa Nothing
 end
 
 @testset "violin df" begin
@@ -344,6 +381,19 @@ end
     @df df groupedviolin(:x, :y; group = :g)
 end
 
+@testset "violin sides and numeric groups" begin
+    with(:gr) do
+        y = randn(StableRNG(1337), 100)
+        for (side, op) in ((:left, ≤), (:right, ≥))
+            sp = violin(y; side, show_median = true, quantiles = [0.25, 0.75])[1]
+            @test all(s -> all(x -> isnan(x) || op(x, 1), s[:x]), sp.series_list)  # on its side of the center
+        end
+        sp = groupedviolin(repeat([1, 2], inner = 20), y[1:40]; group = repeat(["g1", "g2"], 20))[1]
+        shapes = filter(s -> any(!isnan, s[:x]), sp.series_list)
+        @test [collect(extrema(filter(!isnan, s[:x]))) for s in shapes] ≈ [[0.62, 1.98], [1.02, 2.38]]
+    end
+end
+
 @testset "density" begin
     pl = density(rand(StableRNG(1337), 100_000), label = "density(rand())")
     @test show(devnull, pl) isa Nothing
@@ -364,6 +414,15 @@ end
         @test s[:x] == k.x && s[:y] == k.y
         @test all(s[:seriestype] ≡ :path for s in density(b; group = repeat(1:2, 250)).series_list)
         @test plot(a, b; seriestype = :density)[1][1][:seriestype] ≡ :path
+    end
+
+    # the kernel of the estimate (#5418)
+    with(:gr) do
+        y = randn(StableRNG(3), 200)
+        for kernel in (Uniform, SymTriangularDist)
+            @test density(y; kernel)[1][1][:y] ≈ StatsPlots.KernelDensity.kde(y; kernel, npoints = 200).density
+        end
+        @test violin(y; kernel = Uniform)[1][1][:x] != violin(y)[1][1][:x]
     end
 
     # the axis of the samples takes the formatter or unit of their type (#5637)
@@ -446,6 +505,41 @@ end
     x[2] -= 1.0e-16
     with(:gr) do
         @test all(==(1), dotplot(x)[1][1][:x])
+    end
+
+    # a dotplot or boxplot of the same data sits on the violin (#4958)
+    with(:gr) do
+        y = randn(StableRNG(1337), 30, 3)
+        center(s) = sum(extrema(filter(!isnan, s[:x]))) / 2
+        for data in (y[:, 1], y), pl in (dotplot!(violin(data), data; mode = :none), boxplot!(violin(data), data))
+            n = size(data, 2)
+            sl = filter(s -> s[:primary], pl.series_list)
+            @test center.(sl[1:n]) ≈ center.(sl[(n + 1):(2n)])
+        end
+        boxes = filter(s -> s[:seriestype] ≡ :shape, boxplot(y; primary = false).series_list)
+        @test center.(boxes) ≈ 1:3
+    end
+
+    # weighted quartiles and median (#5514)
+    with(:gr) do
+        y, w = 1.0:10, [ones(9); 10]
+        ys = filter(isfinite, boxplot(y; weights = w)[1][1][:y])
+        @test all(q -> any(≈(q), ys), quantile(y, weights(w), [0.25, 0.5, 0.75]))
+        @test !any(q -> any(≈(q), ys), quantile(y, [0.25, 0.75]))
+    end
+end
+
+@testset "groupedboxplot / groupeddotplot" begin
+    with(:gr) do
+        g = ["g1", "g2", "g1", "g2"]
+        s1, s2 = groupeddotplot([1, 1, 2, 2], 1:4; group = g)[1].series_list
+        @test all(s1[:x] .< [1, 2]) && all(s2[:x] .> [1, 2])  # each group on its side of the category
+        boxes = filter(s -> s[:seriestype] ≡ :shape, groupedboxplot([1, 1, 2, 2], 1:4; group = g)[1].series_list)
+        @test [collect(extrema(filter(!isnan, b[:x]))) for b in boxes] ≈ [[0.62, 1.98], [1.02, 2.38]]
+        for f in (groupedboxplot, groupeddotplot)
+            @test f(["a", "a", "b", "b"], 1:4; group = g)[1][:xaxis][:ticks] == (0.5:1.0:1.5, ["a", "b"])
+        end
+        @test_logs (:warn, r"notch went outside hinges") boxplot([1, 2, 3, 4]; notch = true)
     end
 end
 
@@ -775,4 +869,30 @@ end
     pl = @df t plot(:t0, Symbol("a b"))
     @test pl[1][1][:y] == t.a
     @test (@df t zip(:a, :b) |> collect .|> sum) == [5.0, 7.0, 9.0]
+end
+
+@testset "2d density, equal area bins and wand scales" begin
+    x, y = sin.(1:50), cos.(1:50)
+    with(:gr) do
+        pl = plot(1:2)
+        density!(pl, x, y)
+        @test pl[1][2][:seriestype] ≡ :contour
+        density!(x, y)
+        @test length(pl.series_list) == 3
+        @test length(ea_histogram(x; bins = 5.0)[1][1][:x]) == length(ea_histogram(x; bins = 5)[1][1][:x])
+    end
+    @test_throws "cannot specify edge locations" ea_histogram(x; bins = [0, 1])
+    @test_throws "Only integer or symbol values" ea_histogram(x; bins = 2.5)
+    @test all(s -> StatsPlots.wand_bins(x, s) > 0, (:stdev, :iqr))
+end
+
+@testset "errorline percentiles with NaN, plumes, sticks and the shape of y" begin
+    y = [sin(i + j) for i in 1:10, j in 1:20]
+    y[3, 5] = NaN
+    with(:gr) do
+        @test !any(isnan, errorline(1:10, y; errortype = :percentile)[1][1][:y])
+        @test length(errorline(1:10, y; errorstyle = :plume, color_palette = :Set1_3).series_list) == 21
+        @test length(errorline(1:10, y; errorstyle = :stick, secondarycolor = :red).series_list) > 1
+    end
+    @test_throws "axes must be [x, repeat, group]" errorline(1:10, rand(4, 10, 2))
 end

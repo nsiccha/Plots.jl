@@ -157,6 +157,11 @@ julia> heatmap(randn(10,10))
 Make a hexagonal binning plot (a histogram of the observations `(x[i],y[i])`
 with hexagonal bins).
 
+# Arguments
+- `bins`: the number of hexagons across `x`, `100` by default, or a tuple of the numbers across `x` and `y`
+- $(_document_argument(:weights))
+- $(_document_argument(:show_empty_bins))
+
 # Example
 ```julia-repl
 julia> hexbin(randn(10_000), randn(10_000))
@@ -168,7 +173,7 @@ julia> hexbin(randn(10_000), randn(10_000))
     sticks(x,y)
     sticks!(x,y)
 
-Draw a stick plot of `y` vs `x`.
+Draw a stick plot of `y` vs `x`. `seriestype = :stem` and `:stems` are aliases of `:sticks`.
 
 # Arguments
 - $(_document_argument(:fillrange))
@@ -180,6 +185,14 @@ julia> sticks(1:10)
 ```
 """
 @shorthands sticks
+
+"""
+    stem(x,y)
+    stem!(x,y)
+
+Draw a stem plot of `y` vs `x`, the same as [`sticks`](@ref).
+"""
+@shorthands stem
 
 """
     hline(y)
@@ -344,6 +357,7 @@ julia> scatter3d([0,1,2,3],[0,1,4,9],[0,1,8,27])
     mesh3d(x,y,z; connections)
 
 Plot a 3d mesh. On Plotly the triangles can be specified using the connections argument.
+`fill_z` takes a value for each face, which colors it from the `fillcolor` gradient.
 
 # Example
 ```Julia
@@ -425,6 +439,12 @@ plot3d!(args...; kw...) = plot!(args...; kw..., seriestype = :path3d)
 title!(plt::PlotOrSubplot, s::AbstractString; kw...) = plot!(plt; title = s, kw...)
 title!(s::AbstractString; kw...) = plot!(; title = s, kw...)
 
+# the axis keywords given to `xaxis!` or `xgrid!` set that axis only, as `formatter` for `xformatter`
+_axis_kw(letter, kw) = map(collect(kw)) do (k, v)
+    a = get(Commons._keyAliases, k, k)
+    a in Commons._all_axis_attrs && a ∉ Commons._all_plot_attrs ? Symbol(letter, a) => v : k => v  # `link` is the plot's
+end
+
 for letter in ("x", "y", "z")
     @eval begin
         """Add $($(letter))label to an existing plot"""
@@ -434,7 +454,18 @@ for letter in ("x", "y", "z")
             plot!(plt; $(Symbol(letter, :label)) = s, kw...)
         export $(Symbol(letter, :label!))
 
-        "Set $($letter)lims for an existing plot"
+        """
+            $($letter)lims!([plt], low, high; kw...)
+            $($letter)lims!([plt], (low, high); kw...)
+
+        Set the $($letter) limits of the current plot, or of `plt`.
+
+        # Examples
+        ```julia-repl
+        julia> plot(1:10)
+        julia> $($letter)lims!(0, 20)
+        ```
+        """
         $(Symbol(letter, :lims!))(lims::Tuple; kw...) =
             plot!(; $(Symbol(letter, :lims)) = lims, kw...)
         $(Symbol(letter, :lims!))(xmin::Real, xmax::Real; kw...) =
@@ -445,7 +476,23 @@ for letter in ("x", "y", "z")
             plot!(plt; $(Symbol(letter, :lims)) = (xmin, xmax), kw...)
         export $(Symbol(letter, :lims!))
 
-        "Set $($letter)ticks for an existing plot"
+        """
+            $($letter)ticks!([plt], ticks; kw...)
+            $($letter)ticks!([plt], ticks, labels; kw...)
+
+        Set the $($letter) ticks of the current plot, or of `plt`.
+
+        `ticks` takes the values of the `$($letter)ticks` attribute: the positions of the ticks, a tuple of positions
+        and labels, `:auto`, `:none` to hide them, or `:native` to let the backend place them. Given `labels`, a vector
+        of strings, the ticks at `ticks` are labelled with them.
+
+        # Examples
+        ```julia-repl
+        julia> plot(1:10)
+        julia> $($letter)ticks!(0:2:10)
+        julia> $($letter)ticks!([1, 5, 10], ["one", "five", "ten"])
+        ```
+        """
         $(Symbol(letter, :ticks!))(v::TicksArgs; kw...) =
             plot!(; $(Symbol(letter, :ticks)) = v, kw...)
         $(Symbol(letter, :ticks!))(
@@ -474,16 +521,16 @@ for letter in ("x", "y", "z")
 
         "Specify $($letter) axis attributes for an existing plot"
         $(Symbol(letter, :axis!))(args...; kw...) =
-            plot!(; $(Symbol(letter, :axis)) = args, kw...)
+            plot!(; $(Symbol(letter, :axis)) = args, _axis_kw($letter, kw)...)
         $(Symbol(letter, :axis!))(plt::PlotOrSubplot, args...; kw...) =
-            plot!(plt; $(Symbol(letter, :axis)) = args, kw...)
+            plot!(plt; $(Symbol(letter, :axis)) = args, _axis_kw($letter, kw)...)
         export $(Symbol(letter, :axis!))
 
         "Specify $($letter) grid attributes for an existing plot"
         $(Symbol(letter, :grid!))(args...; kw...) =
-            plot!(; $(Symbol(letter, :grid)) = args, kw...)
+            plot!(; $(Symbol(letter, :grid)) = args, _axis_kw($letter, kw)...)
         $(Symbol(letter, :grid!))(plt::PlotOrSubplot, args...; kw...) =
-            plot!(plt; $(Symbol(letter, :grid)) = args, kw...)
+            plot!(plt; $(Symbol(letter, :grid)) = args, _axis_kw($letter, kw)...)
         export $(Symbol(letter, :grid!))
 
         """

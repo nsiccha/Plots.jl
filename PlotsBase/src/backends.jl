@@ -1,16 +1,16 @@
 const _default_supported_syms = :attr, :seriestype, :marker, :style, :scale
 
-_f1_sym(sym::Symbol) = Symbol("is_$(sym)_supported")
-_f2_sym(sym::Symbol) = Symbol("supported_$(sym)s")
+_f1_sym(sym::Symbol) = Symbol("is_$(sym)_supported")  # COV_EXCL_LINE
+_f2_sym(sym::Symbol) = Symbol("supported_$(sym)s")  # COV_EXCL_LINE
 
 struct NoneBackend <: AbstractBackend end
 
-backend_name(::NoneBackend) = :none
-should_warn_on_unsupported(::NoneBackend) = false
+backend_name(::NoneBackend) = :none  # COV_EXCL_LINE
+should_warn_on_unsupported(::NoneBackend) = false  # COV_EXCL_LINE
 
 for sym in _default_supported_syms
     @eval begin
-        $(_f1_sym(sym))(::NoneBackend, $sym::Symbol) = true
+        $(_f1_sym(sym))(::NoneBackend, $sym::Symbol) = true  # COV_EXCL_LINE
         $(_f2_sym(sym))(::NoneBackend) = Commons.$(Symbol("_all_$(sym)s"))
     end
 end
@@ -153,13 +153,14 @@ for sym in _default_supported_syms
     f1 = _f1_sym(sym)
     f2 = _f2_sym(sym)
     @eval begin
-        $f1(::AbstractBackend, $sym) = false
+        $f1(::AbstractBackend, $sym) = false  # COV_EXCL_LINE
         $f1(be::AbstractBackend, $sym::AbstractVector) = all(v -> $f1(be, v), $sym)
         $f1($sym) = $f1(backend(), $sym)
         $f2() = $f2(backend())
     end
 end
 
+# COV_EXCL_START
 function backend_defines(be_type::Symbol, be::Symbol)
     be_sym = QuoteNode(be)
     blk = Expr(
@@ -190,6 +191,7 @@ function backend_defines(be_type::Symbol, be::Symbol)
     end
     return blk
 end
+# COV_EXCL_STOP
 
 "extra init step for an extension"
 extension_init(::AbstractBackend) = nothing
@@ -214,7 +216,7 @@ end
 should_warn_on_unsupported(::AbstractBackend) = _plot_defaults[:warn_on_unsupported]
 
 # whether the backend reads `k`, a keyword that is not an attribute, from `extra_kwargs`
-is_extra_kwarg_supported(::AbstractBackend, k) = false
+is_extra_kwarg_supported(::AbstractBackend, k) = false  # COV_EXCL_LINE
 
 const _already_warned = Dict{Symbol, Set{Symbol}}()
 function warn_on_unsupported_attrs(plt::Plot, plotattributes)

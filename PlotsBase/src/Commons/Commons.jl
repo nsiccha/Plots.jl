@@ -110,7 +110,7 @@ end
 # docs.julialang.org/en/v1/manual/methods/#Empty-generic-functions
 macro generic_functions(exs...)
     blk = Expr(:block)
-    foreach(ex -> push!(blk.args, :(function $ex end)), exs)
+    foreach(ex -> push!(blk.args, :(function $ex end)), exs)  # COV_EXCL_LINE
     return blk |> esc
 end
 
@@ -181,14 +181,14 @@ function color_or_nothing!(plotattributes, k::Symbol)
     return nothing
 end
 
-istuple(::Tuple) = true
-istuple(::Any) = false
-isvector(::AVec) = true
-isvector(::Any) = false
-ismatrix(::AMat) = true
-ismatrix(::Any) = false
-isscalar(::Real) = true
-isscalar(::Any) = false
+istuple(::Tuple) = true  # COV_EXCL_LINE
+istuple(::Any) = false  # COV_EXCL_LINE
+isvector(::AVec) = true  # COV_EXCL_LINE
+isvector(::Any) = false  # COV_EXCL_LINE
+ismatrix(::AMat) = true  # COV_EXCL_LINE
+ismatrix(::Any) = false  # COV_EXCL_LINE
+isscalar(::Real) = true  # COV_EXCL_LINE
+isscalar(::Any) = false  # COV_EXCL_LINE
 
 is_2tuple(v) = typeof(v) <: Tuple && length(v) == 2
 

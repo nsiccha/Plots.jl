@@ -263,55 +263,13 @@ const _all_grid_syms = [
     :hide,
 ]
 const _all_grid_attrs = [_all_grid_syms; string.(_all_grid_syms); nothing]
-hasgrid(arg::Nothing, letter) = false
+hasgrid(arg::Nothing, letter) = false  # COV_EXCL_LINE
 hasgrid(arg::Bool, letter) = arg
-function hasgrid(arg::Symbol, letter)
-    return if arg in _all_grid_syms
-        arg in (:all, :both, :on) || occursin(string(letter), string(arg))
-    else
-        @maxlog_warn "Unknown grid argument $arg; $(get_attr_symbol(letter, :grid)) was set to `true` instead."
-        true
-    end
-end
+hasgrid(arg::Symbol, letter) = arg in (:all, :both, :on, :yes, :show) || occursin(string(letter), string(arg))
 hasgrid(arg::AbstractString, letter) = hasgrid(Symbol(arg), letter)
 
-const _all_showaxis_syms = [
-    :x,
-    :y,
-    :z,
-    :xy,
-    :xz,
-    :yx,
-    :yz,
-    :zx,
-    :zy,
-    :xyz,
-    :xzy,
-    :yxz,
-    :yzx,
-    :zxy,
-    :zyx,
-    :all,
-    :both,
-    :on,
-    :yes,
-    :show,
-    :off,
-    :no,
-    :hide,
-]
 const _all_showaxis_attrs = [_all_grid_syms; string.(_all_grid_syms)]
-showaxis(arg::Nothing, letter) = false
-showaxis(arg::Bool, letter) = arg
-function showaxis(arg::Symbol, letter)
-    return if arg in _all_grid_syms
-        arg in (:all, :both, :on, :yes) || occursin(string(letter), string(arg))
-    else
-        @maxlog_warn "Unknown showaxis argument $arg; $(get_attr_symbol(letter, :showaxis)) was set to `true` instead."
-        true
-    end
-end
-showaxis(arg::AbstractString, letter) = hasgrid(Symbol(arg), letter)
+showaxis(arg, letter) = hasgrid(arg, letter)  # an axis is shown by the same values as its grid
 
 const _all_framestyles = [:box, :semi, :axes, :origin, :zerolines, :grid, :none]
 const _framestyle_aliases = Dict{Symbol, Symbol}(
@@ -462,6 +420,7 @@ const _subplot_defaults = KW(
     :annotation_font_color => :match,
     :projection => :none,             # can also be :polar or :3d
     :projection_type => :auto,        # can also be :ortho(graphic) or :persp(ective)
+    :theta_offset => 0,
     :aspect_ratio => :auto,           # choose from :none or :equal
     :margin => 3mm,
     :left_margin => :match,
@@ -520,6 +479,8 @@ const _axis_defaults = KW(
     :minorgridstyle => :solid,
     :minorgridlinewidth => 0.5,
     :tick_direction => :in,
+    :border_width => :auto,
+    :tick_line_width => :auto,
     :minorticks => :auto,
     :minorgrid => false,
     :showaxis => true,
@@ -552,7 +513,9 @@ const _suppress_warnings = Set{Symbol}(
         :subplot,
         :subplot_index,
         :series_plotindex,
+        :series_callindex,
         :series_index,
+        :legend_markershape,
         :link,
         :plot_object,
         :primary,
@@ -569,6 +532,7 @@ const _suppress_warnings = Set{Symbol}(
 const _internal_attrs = [
     :plot_object,
     :series_plotindex,
+    :series_callindex,
     :series_index,
     :markershape_to_add,
     :letter,
@@ -638,11 +602,19 @@ const _all_plot_attrs = _plot_attrs
 const _all_attrs =
     union(_lettered_all_axis_attrs, _all_subplot_attrs, _all_series_attrs, _all_plot_attrs)
 
-# `@add_attributes` adds its attributes after the sets above are built, so it registers them too
+# `@add_attributes` adds its attributes after the sets above are built, so it registers them too,
+# and after `_initial_defaults` is copied, so it adds their defaults there for `reset_defaults`
 function _register_attr!(level::Symbol, key::Symbol)
     push!(getfield(@__MODULE__, Symbol(:_, level, :_attrs)), key)
     push!(getfield(@__MODULE__, Symbol(:_all_, level, :_attrs)), key)
     push!(_all_attrs, key)
+    defaults = getfield(@__MODULE__, Symbol(:_, level, :_defaults))
+    initial = if level ≡ :axis
+        _initial_axis_defaults
+    else
+        _initial_defaults[findfirst(d -> d ≡ defaults, _all_defaults)]
+    end
+    initial[key] = deepcopy(defaults[key])
     return nothing
 end
 
@@ -784,7 +756,8 @@ function default(k::Symbol, v)
     end
     if (axis_k = parse_axis_kw(k)) ≢ nothing
         letter, key = axis_k
-        _axis_defaults_byletter[letter][key] = v
+        # in a new dict, so that the axes made so far keep their defaults
+        (_axis_defaults_byletter[letter] = copy(_axis_defaults_byletter[letter]))[key] = v
         return v
     end
     return k in _suppress_warnings || error("Unknown key: ", k)
@@ -846,7 +819,6 @@ function process_line_attr(plotattributes::AKW, arg)
         arg.color ≡ nothing ||
             (plotattributes[:fillcolor] = arg.color ≡ :auto ? :auto : plot_color(arg.color))
         arg.alpha ≡ nothing || (plotattributes[:fillalpha] = arg.alpha)
-        arg.style ≡ nothing || (plotattributes[:fillstyle] = arg.style)
 
     elseif typeof(arg) <: PlotsBase.Arrow || arg in (:arrow, :arrows)
         plotattributes[:arrow] = arg
@@ -916,7 +888,6 @@ function process_fill_attr(plotattributes::AKW, arg)
         arg.color ≡ nothing ||
             (plotattributes[:fillcolor] = arg.color ≡ :auto ? :auto : plot_color(arg.color))
         arg.alpha ≡ nothing || (plotattributes[:fillalpha] = arg.alpha)
-        arg.style ≡ nothing || (plotattributes[:fillstyle] = arg.style)
 
     elseif typeof(arg) <: Bool
         plotattributes[:fillrange] = arg ? 0 : nothing
@@ -1024,7 +995,7 @@ function process_minor_grid_attr!(plotattributes::AKW, arg, letter)
         )
         plotattributes[get_attr_symbol(letter, :minorgrid)] = true
     else
-        @maxlog_warn "Skipped grid arg $arg."
+        @maxlog_warn "Skipped minorgrid arg $arg."
     end
 end
 
@@ -1049,7 +1020,8 @@ end
         Symbol(fontname, :color) --> arg
     elseif T <: Symbol || T <: AbstractString
         try
-            Symbol(fontname, :color) --> parse(Colorant, string(arg))
+            color = parse(Colorant, string(arg))  # outside `-->`, which skips it once a color is set
+            Symbol(fontname, :color) --> color
         catch
             Symbol(fontname, :family) --> string(arg)
         end
@@ -1103,15 +1075,13 @@ function convert_legend_value(val::Symbol)
             :inline,
         )
         val
-    elseif val ≡ :horizontal
-        -1
     else
         error("Invalid symbol for legend: $val")
     end
 end
 convert_legend_value(val::Real) = val
 convert_legend_value(val::Bool) = val ? :best : :none
-convert_legend_value(val::Nothing) = :none
+convert_legend_value(val::Nothing) = :none  # COV_EXCL_LINE
 convert_legend_value(v::Union{Tuple, NamedTuple}) = convert_legend_value.(v)
 convert_legend_value(v::Tuple{<:Real, <:Real}) = v
 convert_legend_value(v::Tuple{<:Real, Symbol}) = v
@@ -1223,8 +1193,8 @@ end
 
 label_to_string(label::Bool, series_plotindex) =
     label ? label_to_string(:auto, series_plotindex) : ""
-label_to_string(label::Nothing, series_plotindex) = ""
-label_to_string(label::Missing, series_plotindex) = ""
+label_to_string(label::Nothing, series_plotindex) = ""  # COV_EXCL_LINE
+label_to_string(label::Missing, series_plotindex) = ""  # COV_EXCL_LINE
 label_to_string(label::Symbol, series_plotindex) =
 if label ≡ :auto
     string("y", series_plotindex)
@@ -1235,11 +1205,11 @@ else
 end
 label_to_string(label, series_plotindex) = string(label)  # Fallback to string promotion
 
-_series_index(plotattributes, sp) =
+_series_index(plotattributes, sp, group = (sp,)) =
 if haskey(plotattributes, :series_index)
     plotattributes[:series_index]::Int
 elseif get(plotattributes, :primary, true)
-    plotattributes[:series_index] = sp.primary_series_count += 1
+    plotattributes[:series_index] = sp.primary_series_count = maximum(s -> s.primary_series_count, group) + 1
 else
     plotattributes[:series_index] = sp.primary_series_count
 end
@@ -1334,13 +1304,6 @@ function _splitdef!(blk, key_dict)
                 defexpr = ei.args[2]  # defexpr
                 key_dict[var] = defexpr
                 blk.args[i] = lhs
-            elseif ei.head ≡ :(::) && ei.args[1] isa Symbol
-                # var::Typ
-                var = ei.args[1]
-                key_dict[var] = defexpr
-            elseif ei.head ≡ :block
-                # can arise with use of @static inside type decl
-                _kwdef!(ei, value_attrs, key_attrs)
             end
         end
     end

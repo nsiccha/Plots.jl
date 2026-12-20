@@ -138,6 +138,7 @@ end
                 unitformat = (l, u) -> string(u, " is the unit of ", l),
             ),
         ) == "s is the unit of hello"
+        @test yguide(plot(args...; unitformat = (l, u) -> string(u, " is the unit of ", l))) == "s"
         @test yguide(plot(args...; kwargs..., unitformat = ", dear ")) == "hello, dear s"
         @test yguide(plot(args...; kwargs..., unitformat = (", dear ", " esq."))) ==
             "hello, dear s esq."
@@ -421,6 +422,20 @@ end
     @test yguide(pl) == "s"
 end
 
+@testset "Quiver" begin
+    with(:gr) do
+        pl = quiver((1:3) * u"m", (1:3) * u"s"; quiver = (fill(50u"cm", 3), fill(1u"s", 3)))
+        @test maximum(filter(isfinite, xseries(pl))) == 3.5
+    end
+end
+
+@testset "UnicodePlots colorbar unit" begin
+    haskey(TEST_BACKENDS, :UnicodePlots) && with(:unicodeplots) do
+        x = (1:3)m
+        @test sprint(show, MIME("text/plain"), heatmap(x, x, x * x')) isa String
+    end
+end
+
 @testset "Aspect ratio" begin
     pl = plot((1:10)u"m", (1:10)u"dm"; aspect_ratio = :equal)
     savefig(pl, testfile) # Force a render, to make it evaluate aspect ratio
@@ -489,4 +504,12 @@ if Sys.islinux() && Sys.which("pdflatex") ≢ nothing
             savefig(pl, tempname() * ".pdf")
         end
     end
+end
+
+@testset "annotations at quantities, in 2d and 3d" begin
+    pl = plot([1, 2]u"m", [1, 2]u"s"; annotations = (1.5u"m", 1.5u"s", "a"))
+    @test PlotsBase.locate_annotation(pl[1], only(pl[1][:annotations])...)[1:2] == (1.5, 1.5)
+    pl = plot([1, 2]u"m", [1, 2]u"s", [1, 2]u"kg"; seriestype = :path3d, annotations = (1.5u"m", 1.5u"s", 1500u"g", "a"))
+    x, y, z, label = PlotsBase.locate_annotation(pl[1], only(pl[1][:annotations])...)
+    @test (x, y, z, label.str) == (1.5, 1.5, 1.5, "a")
 end

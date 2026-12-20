@@ -26,6 +26,12 @@ Sys.isunix() && with(:plotly) do
         end
     end
 
+    @testset "Axis line and tick widths (#1099, #4261)" begin
+        layout = PlotsBase.plotly_layout(plot(1:2; xborder_width = 2, tick_line_width = 3))
+        @test layout[:xaxis][:linewidth] == 2 && layout[:yaxis][:tickwidth] == 3
+        @test !haskey(layout[:yaxis], :linewidth)
+    end
+
     @testset "Annotation rotation (#3769)" begin
         pl = plot(rand(10))
         annotate!(pl, 5, 0.5, text("test", 10, rotation = 90))
@@ -191,6 +197,12 @@ Sys.isunix() && with(:plotly) do
         @test [t[:x] for t in fills] == [[1, 2, 2, 1], [4, 5, 5, 4]]
     end
 
+    @testset "Ribbon without a line shows its fill in the legend (#3162)" begin
+        legend(; kw...) = [t[:showlegend] for t in PlotsBase.plotly_series(plot(1:3; ribbon = 0.5, label = "a", kw...))]
+        @test legend(linealpha = 0) == legend(linewidth = 0) == [true, false]
+        @test legend() == [false, true]
+    end
+
     @testset "Scatter with markers per point (#3778)" begin
         colors = [:red, :blue, :green]
         traces = PlotsBase.plotly_series(scatter(1:3, 1:3; markercolor = colors, hover = ["a", "b", "c"]))
@@ -202,6 +214,18 @@ Sys.isunix() && with(:plotly) do
         @test only(PlotsBase.plotly_series(scatter(1:3, 1:3; markersize = 1:3)))[:marker][:opacity] == 1
     end
 
+    @testset "Each subplot has a legend of its own, which its twins share (#673)" begin
+        pl = plot(plot(1:2; label = "a"), plot(1:2; label = "b"))
+        PlotsBase.prepare_output(pl)
+        l, s = PlotsBase.plotly_layout(pl), PlotsBase.plotly_series(pl)
+        @test !haskey(s[1], :legend) && s[2][:legend] == "legend2"
+        @test l[:legend][:x] ≤ PlotsBase.Plotly.plotly_domain(pl[1])[1][2] < l[:legend2][:x]
+        pl = plot(1:2; label = "a")
+        plot!(twinx(pl), 2:3; label = "b")
+        PlotsBase.prepare_output(pl)
+        @test !haskey(PlotsBase.plotly_layout(pl), :legend2) && !any(t -> haskey(t, :legend), PlotsBase.plotly_series(pl))
+    end
+
     @testset "Legend of a subplot that is not the last" begin
         l = PlotsBase.plotly_layout(plot(plot(1:2; label = "a", legend = :bottomleft), plot(1:2; legend = false)))
         @test l[:showlegend] && l[:legend][:xanchor] == "left"
@@ -210,13 +234,25 @@ Sys.isunix() && with(:plotly) do
 
     @testset "Outer legends sit outside the plot" begin
         for pos in (:outertop, :outerbottom, :outerleft, :outerright, :outertopleft, :outertopright, :outerbottomleft, :outerbottomright)
-            leg = PlotsBase.plotly_layout(plot(1:2; label = "a", legend = pos))[:legend]
+            pl = plot(1:2; label = "a", legend = pos)
+            PlotsBase.prepare_output(pl)
+            leg = PlotsBase.plotly_layout(pl)[:legend]
+            (x0, x1), _ = PlotsBase.Plotly.plotly_domain(pl[1])
             @test leg[:xanchor] in ("left", "center", "right") && leg[:yanchor] in ("top", "middle", "bottom")
-            @test leg[:xanchor] == (leg[:x] > 1 ? "left" : leg[:x] < 0 ? "right" : "center")
+            @test leg[:xanchor] == (leg[:x] > x1 ? "left" : leg[:x] < x0 ? "right" : "center")
         end
         # a legend placed by its angle
         @test PlotsBase.plotly_layout(plot(1:2; label = "a", legend = (0, :outer)))[:legend][:xanchor] == "left"
         @test PlotsBase.plotly_layout(plot(1:2; label = "a", legend = 180))[:legend][:xanchor] == "left"
+    end
+
+    @testset "Steps show their marker in the legend (#4928)" begin
+        traces = PlotsBase.plotly_series(plot(1:3; seriestype = :steppost, marker = :circle, label = "a"))
+        key = only(filter(t -> t[:showlegend], traces))
+        @test key[:mode] == "lines+markers" && key[:marker][:symbol] == "circle" && key[:x] == [nothing]
+        @test length(PlotsBase.plotly_series(plot(1:3; seriestype = :steppost))) == 1
+        key = only(filter(t -> t[:showlegend], PlotsBase.plotly_series(plot(1:3; seriestype = :steppost, marker = :vline, c = :red, label = "a"))))
+        @test key[:marker][:line][:color] == "rgba(255, 0, 0, 1.000)"
     end
 
     @testset "Legend order" begin
@@ -250,6 +286,15 @@ Sys.isunix() && with(:plotly) do
         @test traces[1][:mode] == "lines"
         @test traces[2][:mode] == "lines+markers"
         @test haskey(traces[2], :marker)
+    end
+
+    @testset "Fill to a number or to the edge of the plot area (#4075)" begin
+        bound(fr) = first(PlotsBase.plotly_series(plot([1, 2], [0.5, 0.5]; fillrange = fr, ylims = (0, 2), markershape = :circle)))
+        @test bound(Inf)[:y] == [2, 2] && bound(-Inf)[:y] == [0, 0]
+        @test bound(1)[:y] == [1, 1] && !haskey(bound(1), :marker)
+        @test bound((0.5, Inf))[:y] == [0.5, 0.5, 2, 2]
+        @test length(PlotsBase.plotly_series(scatter(1:3; ribbon = 0.5))) == 2
+        @test last(PlotsBase.plotly_series(plot(1:3; ribbon = 0.5, test = "me")))[:test] == "me"
     end
 
     @testset "Extra kwargs" begin
@@ -295,6 +340,12 @@ Sys.isunix() && with(:plotly) do
     @testset "Wireframe line width" begin
         s = only(PlotsBase.plotly_series(wireframe(1:3, 1:3, [1 2 3; 2 3 4; 3 4 5]; linewidth = 3)))
         @test s[:contours][:x][:width] == 3
+    end
+
+    @testset "Log tick labels as superscripts (#3959)" begin
+        pl = plot([1, 1.0e-4]; yscale = :log10, yticks = [1.0e-4, 1])
+        PlotsBase.prepare_output(pl)
+        @test PlotsBase.plotly_layout(pl)[:yaxis][:ticktext] == ["10<sup>−4</sup>", "10<sup>0</sup>"]
     end
 
     @testset "3D subplots keep their axes" begin
@@ -381,6 +432,14 @@ Sys.isunix() && with(:plotly) do
         @test all(endswith.(PlotsBase.plotly_series(pl)[1][:x], ["0$i:00:00" for i in 1:3]))
     end
 
+    @testset "Polar plot turned by `theta_offset` (#4223), clockwise with `xflip` (#3396)" begin
+        pl = plot(1:5; proj = :polar, theta_offset = π / 2, xflip = true)
+        PlotsBase.prepare_output(pl)
+        angularaxis = PlotsBase.plotly_layout(pl)[:polar][:angularaxis]
+        @test angularaxis[:rotation] ≈ 90
+        @test angularaxis[:direction] == "clockwise"
+    end
+
     @testset "Polar subplot domain (#2963)" begin
         pl = plot(plot(), plot(1:5, proj = :polar))
         PlotsBase.prepare_output(pl)
@@ -418,6 +477,17 @@ Sys.isunix() && with(:plotly) do
         end
     end
 
+    @testset "Line markers take the marker color" begin
+        stroke(m) = first(PlotsBase.plotly_series(scatter(1:2; m, c = :red, msc = :black)))[:marker][:line][:color]
+        @test stroke(:vline) == stroke(:hline) == "rgba(255, 0, 0, 1.000)"
+        @test stroke(:circle) == "rgba(0, 0, 0, 1.000)"
+    end
+
+    @testset "markerstrokestyle is not supported (#4877)" begin
+        delete!(get!(Set{Symbol}, PlotsBase._already_warned, :plotly), :markerstrokestyle)
+        @test_logs (:warn, r"markerstrokestyle not supported") scatter(1:2; markerstrokestyle = :dash)
+    end
+
     @testset "3d annotations are placed in the scene (#362)" begin
         pl = plot(1:3, 1:3, 1:3; annotations = (1, 2, 3, "Hej"))
         lay = PlotsBase.plotly_layout(pl)
@@ -426,11 +496,87 @@ Sys.isunix() && with(:plotly) do
         @test (ann[:x], ann[:y], ann[:z], ann[:text]) == (1, 2, 3, "Hej")
     end
 
+    @testset "series annotations of a 3d plot are placed in the scene" begin
+        pl = scatter3d([0, 1, 0], [0, 0, 1], [0, 1, 2]; series_annotations = ["A", "B", "C"])
+        lay = PlotsBase.plotly_layout(pl)
+        @test isempty(lay[:annotations])
+        @test [(a[:x], a[:y], a[:z], a[:text]) for a in lay[:scene][:annotations]] == [(0, 0, 0, "A"), (1, 0, 1, "B"), (0, 1, 2, "C")]
+    end
+
+    @testset "Title positions" begin
+        function title(loc)
+            pl = plot(1:3; title = "t", titlelocation = loc)
+            PlotsBase.prepare_output(pl)
+            return PlotsBase.plotly_layout(pl)[:annotations][1]
+        end
+        left, right = title(:left), title(:right)
+        @test left[:x] < right[:x] && right[:xanchor] ≡ :right
+        @test title((0.2, 0.9))[:x] ≈ left[:x] + 0.2(right[:x] - left[:x])
+    end
+
+    @testset "Aspect ratio with fixed limits shrinks the domain" begin
+        for ar in (3, 0.2)  # narrower, then flatter than the plot area
+            pl = plot(1:3; aspect_ratio = ar, lims = (1, 3), size = (600, 300))
+            PlotsBase.prepare_output(pl)
+            xd, yd = PlotsBase.Plotly.plotly_domain(pl[1])
+            @test 600(xd[2] - xd[1]) / 300(yd[2] - yd[1]) ≈ 1 / ar
+        end
+    end
+
+    @testset "Colorscales of a color vector or a categorical gradient" begin
+        cs(c) = PlotsBase.plotly_series(heatmap(rand(3, 3); color = c))[1][:colorscale]
+        @test first.(cs([:red, :blue, :green])) == [0, 0.5, 1]
+        @test last.(cs([:red])) == fill("rgba(255, 0, 0, 1.000)", 2)
+        @test first.(cs(cgrad(:viridis, 3; categorical = true))) ≈ [0, 1 / 3, 1 / 3, 2 / 3, 2 / 3, 1]
+    end
+
+    @testset "mesh3d connections that do not fit" begin
+        mesh(c) = PlotsBase.plotly_series(mesh3d([0, 1, 0], [0, 0, 1], [0, 0, 0]; connections = c))
+        @test_throws "equally sized arrays" mesh(([0], [1, 2], [2]))
+        @test_throws "has to be either" mesh("x")
+    end
+
+    @testset "z values color a surface, or get a colorbar series" begin
+        @test haskey(only(PlotsBase.plotly_series(surface(rand(3, 3); fill_z = rand(3, 3)))), :surfacecolor)
+        for kw in ((; fill_z = 1:3, fillrange = 0), (; line_z = 1:3))
+            marker = last(PlotsBase.plotly_series(plot(1:3; kw...)))[:marker]
+            @test marker[:showscale] && (marker[:cmin], marker[:cmax]) == (1, 3)
+        end
+    end
+
+    @testset "Hover, json and local plotly.js" begin
+        @test only(PlotsBase.plotly_series(plot(1:3; hover = :none)))[:hoverinfo] == "none"
+        @test PlotsBase.plotly_layout(plot(1:3; hover = false))[:hovermode] == "none"
+        json = JSON.parse(sprint(show, MIME("application/vnd.plotly.v1+json"), plot(1:3)))
+        @test json["data"][1]["y"] == [1, 2, 3]
+        old = PlotsBase._use_local_dependencies[]
+        PlotsBase._use_local_dependencies[] = true
+        @test startswith(PlotsBase.Plotly.plotly_url(), "file:///")
+        PlotsBase._use_local_dependencies[] = old
+    end
+
     @testset "Requirejs" begin
         pl = plot(sin, 0, 2pi)
         io = PipeBuffer()
         show(io, MIME("text/html"), pl)
         html = read(io, String)
         # FIXME: how can we write a test checking that the html correctly draw a plotly plot ?
+    end
+end
+
+@testset "Plotly native data, tick positions, legend coordinates and colorbar traces" begin
+    with(:plotly) do
+        x(pl) = first(PlotsBase.plotly_series(pl))[:x]
+        @test x(plot(["a", "b"], [1, 2]; xticks = :native)) == ["a", "b"]
+        @test x(plot(DateTime(2020):Hour(12):DateTime(2020, 1, 2), 1:3; xticks = :native)) ==
+            ["2020-01-01 00:00:00", "2020-01-01 12:00:00", "2020-01-02 00:00:00"]
+        pl = plot(1:3; xticks = [1, 2], label = "a", legend = (0.2, 0.8))
+        PlotsBase.prepare_output(pl)
+        layout = PlotsBase.plotly_layout(pl)
+        @test layout[:xaxis][:tickmode] == "array" && layout[:xaxis][:tickvals] == [1, 2]
+        @test layout[:legend][:xanchor] == "left" && layout[:legend][:x] < layout[:legend][:y]
+        # a series colored by its values gets an extra trace for its colorbar
+        @test length(PlotsBase.plotly_series(plot(1:3; line_z = 1:3))) == 3
+        @test length(PlotsBase.plotly_series(plot(Shape([0, 1, 1], [0, 0, 1]); fill_z = 1))) == 2
     end
 end
