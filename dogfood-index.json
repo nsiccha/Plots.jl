@@ -3,14 +3,14 @@
   "line": {
     "repo": "nsiccha/Plots.jl",
     "ref": "dogfood",
-    "sha": "7edb9f64bda24e978ef48918a4f96d5593cdd033"
+    "sha": "1c9d42477946272b0b2506ae510bff31d4238e77"
   },
   "upstream": {
     "repo": "JuliaPlots/Plots.jl",
     "ref": "v2",
-    "sha": "2a2eee39f15591954ef1090fcb585b721c45cd06"
+    "sha": "c148885b8077e5d4dbbb253230e9ded22a0561cf"
   },
-  "prepared_at": "2026-12-12T12:44:17Z",
+  "prepared_at": "2026-12-20T11:53:35Z",
   "problems": [
     {
       "id": "recipesbase-julia-110",
@@ -88,6 +88,16 @@
             "RecipesBase/test/runtests.jl with PrecompileTools 1.4.0"
           ],
           "detail": "65 of 65 assertions passed on 7edb9f64bda24e978ef48918a4f96d5593cdd033. The complete RecipesBase suite used PrecompileTools e1198b45970f68eb507df5088696ce49684c7eff. Coverage includes returning no data after an attribute assignment, lowercase user-plot names and adding a user plot to a subplot. Other Plots packages were outside this check."
+        },
+        {
+          "base": "c148885b8077e5d4dbbb253230e9ded22a0561cf",
+          "julia": "1.10.12",
+          "bounds": "forced",
+          "result": "passed",
+          "tests": [
+            "RecipesBase/test/runtests.jl with PrecompileTools 1.4.0"
+          ],
+          "detail": "All 68 RecipesBase assertions passed, including the new keyword alias cases, using PrecompileTools at e1198b45970f68eb507df5088696ce49684c7eff. The tested Plots merge 3d235991c6787cd026f8429a649ab91186518af8 and the final merge 1c9d42477946272b0b2506ae510bff31d4238e77 have identical RecipesBase trees (a1d3f776b230f4c7c162766cdc9b062fb4d5babe). The last two upstream changes affect only PlotsBase and NEWS.md. Other Plots packages were outside this check."
         }
       ]
     }
