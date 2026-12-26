@@ -13,6 +13,8 @@ using Dates
 using Test
 import GR
 
+println('='^20 * " StatsPlots " * '='^20)
+
 const PlotsBase = Plots.PlotsBase
 
 const iris = dataset("datasets", "iris")
@@ -81,10 +83,29 @@ const Widgets = Base.get_extension(StatsPlots, :InteractExt).Widgets
         @test gph[1][:xaxis][:lims] == (0, 5)
     end
 
+    # matrix errors follow their bars into the sorted groups (#5423)
+    y, err = [3 2 1; 3 2 1], [0.3 0.2 0.1; 0.3 0.2 0.1]
+    for kw in ((; yerror = err), (; yerr = err), (; yerror = (err, err)))
+        pl = groupedbar(repeat(["a", "b"], 3), y; group = repeat(["x", "z", "y"], inner = 2), kw...)
+        bars = filter(s -> s[:seriestype] ≡ :shape, pl[1].series_list)
+        @test [maximum(filter(isfinite, s[:y])) for s in bars] == [3, 1, 2]
+        @test [first(vcat(s[:yerror]...)) for s in bars] == [0.3, 0.1, 0.2]
+    end
+
     # each group gets its own annotations (#5398)
     pl = groupedbar(["A", "A", "B"], [1, 2, 3]; group = ["2020", "2021", "2020"], series_annotations = [1, 2, 3])
     anns = [s[:series_annotations] for s in pl[1].series_list]
     @test [[t.str for t in a.strs] for a in filter(!isnothing, anns)] == [["1", "3"], ["2", ""]]
+
+    # the groups of each subplot are dodged and stacked among themselves (#5429)
+    with(:gr) do
+        x, grp = repeat(["a", "b"], 4), repeat(["p", "q", "r", "s"], inner = 2)
+        ends(letter) = [f(filter(isfinite, s[letter])) for s in pl[2].series_list if s[:seriestype] ≡ :shape for f in (minimum, maximum)]
+        pl = groupedbar(x, 1:8; group = grp, layout = (2, 1))
+        @test ends(:x) ≈ [0.1, 1.5, 0.5, 1.9]
+        pl = groupedbar(x, 1:8; group = grp, layout = (2, 1), bar_position = :stack)
+        @test ends(:y) ≈ [7, 12, 0, 8]
+    end
 end # testset
 
 @testset "dendrogram" begin
@@ -118,6 +139,18 @@ end # testset
     D += D'
     pl = hclust(D, linkage = :single)
     @test show(devnull, pl) isa Nothing
+
+    # branches colored by cluster (#5434), merges being (1, 2), (3, (1, 2)), (4, 5) and the root
+    with(:gr) do
+        colors(; kw...) = [s[:linecolor] for s in plot(clustering; kw...)[1].series_list]
+        c = colors(; linecolor = [1 2 :black :gray])
+        first_color, second_color, black, gray = c
+        @test colors() == fill(black, 4)
+        @test colors(; k = 2) == [first_color, first_color, second_color, black]
+        @test colors(; h = 20) == [first_color, black, black, black]
+        @test colors(; k = 1) == fill(first_color, 4)
+        @test colors(; k = 2, linecolor = :gray) == [first_color, first_color, second_color, gray]
+    end
 end
 
 @testset "histogram" begin
@@ -184,6 +217,14 @@ end
         m = MixtureModel([Normal(0, 1), Normal(3, 1)])
         @test length(plot(m)[1].series_list) == 2  # one per component
         @test length(plot(m; components = false)[1].series_list) == 1
+
+        # the components are drawn with their weights
+        c, w = [Normal(0, 1), Normal(4, 2)], [0.2, 0.8]
+        ys(; kw...) = [s[:y] for s in plot(MixtureModel(c, w); kw...)[1].series_list]
+        @test maximum.(ys()) ≈ w .* pdf.(c, mean.(c)) rtol = 1.0e-2
+        @test last.(ys(func = cdf)) ≈ w rtol = 1.0e-3
+        @test last.(ys(func = ccdf)) ≈ [0, 0] atol = 1.0e-3
+        @test maximum(only(ys(components = false))) ≈ maximum(x -> pdf(MixtureModel(c, w), x), 0:0.01:4) rtol = 1.0e-2
         @test length(plot([Normal(), Poisson(3)])[1].series_list) == 2
     end
 end
@@ -291,6 +332,38 @@ end
     @test show(devnull, MIME("image/png"), pl) isa Nothing
 end
 
+@testset "errorline with long form data and statistics given as functions" begin
+    x, y = [3, 1, 2, 3, 1, 2, 3], [10, 2, 4, 14, 4, 6, 18]  # unsorted, two or three values per `x`
+    g = ["b", "a", "a", "a", "b", "b", "b"]
+    with(:gr) do
+        s = errorline(x, y)[1][1]
+        @test s[:x] == 1:3 && s[:y] == [3, 5, 14]
+        @test s[:ribbon] ≈ [std([2, 4]), std([4, 6]), std([10, 14, 18])]
+        s = errorline(Date(2000) .+ Day.(x), y)[1][1]
+        @test s[:y] == [3, 5, 14]
+        s = errorline(string.(x), y)[1][1]
+        @test s[:y] == [3, 5, 14]
+
+        a, b = errorline(x, y; group = g).subplots[1].series_list
+        @test a[:x] == 1:3 && a[:y] == [2, 4, 14] && a[:label] == "a"
+        @test b[:x] == 1:3 && b[:y] == [4, 6, 14]
+        @test isequal(b[:ribbon], [NaN, NaN, std([10, 18])])
+        @test a[:linecolor] != b[:linecolor]
+        a, b = errorline(x, y; group = g, groupcolor = [:red, :blue])[1].series_list
+        @test a[:linecolor] == plot_color(:red) && b[:linecolor] == plot_color(:blue)
+        df = DataFrame(; x, y, g)
+        @test (@df df errorline(:x, :y; group = :g))[1][2][:y] == [4, 6, 14]
+
+        # one value per `x` in each group is drawn as before
+        @test errorline([2, 1, 2, 1], 1:4; group = [1, 1, 2, 2])[1][1][:x] == [2, 1]
+
+        s = errorline(x, y; centertype = maximum, errortype = length)[1][1]
+        @test s[:y] == [4, 6, 18] && s[:ribbon] == [2, 2, 3]
+        s = errorline([1, 2], [1 2 3; 4 5 NaN]; centertype = median, errortype = length)[1][1]
+        @test s[:y] == [2, 4.5] && s[:ribbon] == [3, 2]
+    end
+end
+
 @testset "qqplot" begin
     rng = StableRNG(1337)
     x = rand(rng, Normal(), 100)
@@ -314,6 +387,20 @@ end
     end
 end
 
+@testset "given limits are not those of the marginal counts" begin
+    x, y = 1:100, 1:100
+    with(:gr) do
+        for f in (marginalhist, marginalscatter), density in (false, true)
+            count_lims(; kw...) = (pl = f(x, y; density, kw...); (ylims(pl[1]), xlims(pl[3])))
+            pl = f(x, y; density, xlims = (20, 60), ylims = (30, 70))
+            @test (xlims(pl[1]), xlims(pl[2]), ylims(pl[2]), ylims(pl[3])) == ((20, 60), (20, 60), (30, 70), (30, 70))
+            top, right = count_lims(; xlims = (20, 60), ylims = (30, 70))
+            # a density keeps to the part in view, so its limits can differ from the default ones
+            @test density ? max(last(top), last(right)) < 0.1 : (top, right) == count_lims()
+        end
+    end
+end
+
 @testset "marginalscatter" begin
     rng = StableRNG(1337)
     pl = marginalscatter(rand(rng, 100), rand(rng, 100))
@@ -333,8 +420,47 @@ end
     ps = [pdf(k, a, b) for (a, b) in zip(x, x + y)]
     @test pl[2][1][:levels] ≈ quantile(ps, range(0.1, 0.9, length = 9))
 
-    # github.com/JuliaPlots/Plots.jl/issues/5310 and 5384
-    @test_throws "group" marginalkde(x, y; group = repeat(["a", "b"], 512))
+    # the right density lies along y, starting at 0
+    with(:gr) do
+        side = marginalkde(x, x + y)
+        @test xlims(side[3])[1] == 0
+        @test xlims(side[3])[2] ≈ 1.1 * maximum(StatsPlots.KernelDensity.kde(x + y).density)
+        @test ylims(side[3]) == ylims(side[2])
+    end
+
+    # github.com/JuliaPlots/Plots.jl/issues/5310
+    with(:gr) do
+        g = repeat(["b", "a"], 512)
+        x2 = x .+ 10 .* (g .== "b")
+        gpl = marginalkde(x2, y; group = g)
+        @test show(devnull, MIME("image/png"), gpl) isa Nothing
+        @test length.(getproperty.(gpl.subplots, :series_list)) == [2, 2, 2]
+        @test [s[:label] for s in gpl[2].series_list] == ["a", "b"]
+        @test all(s -> isempty(s[:label]), [gpl[1].series_list; gpl[3].series_list])
+        colors = [s[:linecolor] for s in gpl[2].series_list]
+        @test allunique(colors)
+        for i in (1, 3)
+            @test [s[:linecolor] for s in gpl[i].series_list] == colors
+        end
+        rows = marginalkde(x2, y; group = g, label = ["A" "B"], linestyle = [:solid :dash])
+        @test [s[:label] for s in rows[2].series_list] == ["A", "B"]
+        for sp in rows.subplots
+            @test [s[:linestyle] for s in sp.series_list] == [:solid, :dash]
+        end
+        # the axes hold every group
+        alone = [marginalkde(x2[g .== l], y[g .== l]) for l in ("a", "b")]
+        @test xlims(gpl[2]) == (xlims(alone[1][2])[1], xlims(alone[2][2])[2])
+        @test ylims(gpl[2])[1] == minimum(p -> ylims(p[2])[1], alone)
+        @test ylims(gpl[2])[2] == maximum(p -> ylims(p[2])[2], alone)
+        @test ylims(gpl[1])[2] == maximum(p -> ylims(p[1])[2], alone)
+        @test xlims(gpl[3])[2] == maximum(p -> xlims(p[3])[2], alone)
+        # groups added later take new colors
+        marginalkde!(gpl, x2, y; group = g)
+        @test allunique(s[:linecolor] for s in gpl[2].series_list)
+        @test [s[:linecolor] for s in gpl[1].series_list] ==
+            [s[:linecolor] for s in gpl[2].series_list]
+    end
+    # github.com/JuliaPlots/Plots.jl/issues/5384
     @test_throws "has only 1 subplot" marginalkde!(plot(), x, y)
     @test marginalkde!(pl, x, y) isa PlotsBase.Plot
 end
@@ -379,6 +505,23 @@ end
         g = repeat(["Group 1", "Group 2"], inner = 5, outer = 2),
     )
     @df df groupedviolin(:x, :y; group = :g)
+end
+
+@testset "violin with values far apart" begin
+    with(:gr) do
+        y = randn(StableRNG(1337), 200)
+        far = [y; 1000]
+        for plotfunc in (violin, density)
+            letter = plotfunc ≡ violin ? :y : :x
+            pl = plotfunc(far; trim = false)
+            vals = filter(isfinite, pl[1][1][letter])
+            @test count(v -> -2 < v < 2, vals) > 20
+            @test maximum(vals) ≥ 1000
+            @test length(vals) < 2000  # the empty stretch is left out
+        end
+        weighted = violin(far; weights = ones(201))[1][1][:y]
+        @test count(v -> -2 < v < 2, weighted) > 20
+    end
 end
 
 @testset "violin sides and numeric groups" begin
@@ -450,6 +593,18 @@ end
 @testset "covellipse" begin
     pl = covellipse([0, 2], [2 1; 1 4]; n_std = 2, showaxes = true, label = "cov1")
     @test show(devnull, pl) isa Nothing
+
+    # an MvNormal in place of μ and Σ (#5392)
+    with(:gr) do
+        μ, Σ = [0.0, 2.0], [2.0 1.0; 1.0 4.0]
+        for (d, C) in ((MvNormal(μ, Σ), Σ), (MvNormal(μ, [2.0 0; 0 4]), [2 0; 0 4]), (MvNormalCanon(μ, inv(Σ)), inv(inv(Σ))))
+            m = d isa MvNormalCanon ? mean(d) : μ
+            pls = covellipse(d; n_std = 2, showaxes = true), covellipse(m, C; n_std = 2, showaxes = true)
+            a, b = (p[1].series_list for p in pls)
+            @test all(s[:x] ≈ t[:x] && s[:y] ≈ t[:y] for (s, t) in zip(a, b))
+        end
+        @test_throws "mean of length 2" covellipse(MvNormal(zeros(3), [2.0 0 0; 0 2 0; 0 0 2]))
+    end
 end
 
 @testset "ecdf" begin
@@ -462,6 +617,50 @@ end
         pl = ecdfplot(1:100; group = repeat(["A", "B"]; inner = 50))
         @test extrema(pl[1][1][:x]) == (1, 50) && pl[1][1][:y][end] == 1
         @test extrema(pl[1][2][:x]) == (51, 100) && pl[1][2][:y][end] == 1
+    end
+end
+
+@testset "corrplot / cornerplot point colors" begin
+    M = randn(StableRNG(1), 90, 3)
+    g = repeat(["a", "b", "c"], 30)
+    colors = repeat([:red, :green, :blue], inner = 30)
+    rgb = PlotsBase.plot_color.([:red, :green, :blue])
+    # the colors of each point cloud, leaving out the markers of the histograms
+    clouds(pl) = [
+        [s[:markercolor] for s in sp.series_list if s[:seriestype] ≡ :scatter && length(s[:x]) ≥ 30]
+            for sp in pl.subplots if any(s -> s[:seriestype] ≡ :scatter && length(s[:x]) ≥ 30, sp.series_list)
+    ]
+    with(:gr) do
+        for f in (corrplot, cornerplot)
+            # each group has the same color of the palette in every panel, github.com/JuliaPlots/Plots.jl/issues/5524
+            grouped = clouds(f(M; group = g, label = ["x", "y", "z"], color_palette = [:red, :green, :blue]))
+            @test !isempty(grouped) && all(==(rgb), grouped)
+            @test all(c -> c[1] == PlotsBase.plot_color.(colors), clouds(f(M; markercolor = colors)))
+            split = clouds(f(M; group = g, label = ["x", "y", "z"], markercolor = colors))
+            @test all(==([PlotsBase.plot_color.(colors[g .== x]) for x in ["a", "b", "c"]]), split)
+            # a gradient still colors by correlation, also when it is as short as a list of colors
+            for gradient in (:viridis, [:red, :white, :blue])
+                plain = clouds(f(M; markercolor = gradient))
+                @test allunique(first.(plain[1:2])) || allunique(first.(plain[2:3]))
+                bygroup = clouds(f(M; group = g, label = ["x", "y", "z"], markercolor = gradient))
+                @test all(c -> allequal(c), bygroup) && first.(bygroup) == first.(plain)
+            end
+        end
+        # the name of a group is not taken for the names of the columns
+        guides(pl) = [(sp[:xaxis][:guide], sp[:yaxis][:guide]) for sp in pl.subplots]
+        @test guides(corrplot(M; group = g)) == guides(corrplot(M))
+        @test guides(cornerplot(M; group = g)) == guides(cornerplot(M))
+        for f in (corrplot, cornerplot)
+            named = guides(f(M; group = g, label = ["u", "v", "w"]))
+            @test named == guides(f(M; label = ["u", "v", "w"])) && any(==("w") ∘ first, named)
+        end
+        t = (a = M[:, 1], b = M[:, 2], c = M[:, 3], g = g)
+        @test guides(@df t corrplot([:a :b :c], group = :g)) == guides(@df t corrplot([:a :b :c]))
+        @test guides(@df t cornerplot([:a :b :c], group = :g)) == guides(@df t cornerplot([:a :b :c]))
+        # the colors of `group` leave no correlations for a colorbar to show
+        @test length(corrplot(M; group = g, colorbar = true).subplots) == 9
+        pl = corrplot(M; group = g, colorbar = true, markercolor = :viridis)
+        @test length(pl.subplots) == 10 && PlotsBase.Commons.get_clims(pl[10]) == (-1, 1)
     end
 end
 
@@ -479,6 +678,10 @@ end
     pl = corrplot([M[:, 1], M[:, 2]])
     @test length(pl.subplots) == 4
     @test pl[3][1][:x] == M[:, 1] && pl[3][1][:y] == M[:, 2]
+    pl = cornerplot([M[:, 1], M[:, 2]]; label = ["a", "b"])
+    scatters = [sp for sp in pl.subplots if sp.series_list[1][:seriestype] ≡ :scatter]
+    @test [(sp[:xaxis][:guide], sp[:yaxis][:guide]) for sp in scatters] == [("", "a"), ("", ""), ("a", "b"), ("b", "")]
+    @test scatters[2][1][:x] == M[:, 2] && scatters[2][1][:y] == M[:, 1]
 
     # `colorbar` gives one bar, for the correlations, next to the panels, github.com/JuliaPlots/Plots.jl/issues/5470
     pl = corrplot(M; colorbar = true)
@@ -492,6 +695,99 @@ end
     # the histograms in the right column lie along y, github.com/JuliaPlots/Plots.jl/issues/5007
     right = filter(sp -> any(s -> s[:permute] ≢ :none, sp.series_list), pl.subplots)
     @test length(right) == 4 && all(sp -> first(xlims(sp)) == 0, right)
+
+    with(:gr) do
+        margins(pl) = [sp[:margin] for sp in pl.subplots]
+        @test all(==(PlotsBase.mm), margins(corrplot(M)))
+        @test all(==(5PlotsBase.mm), margins(corrplot(M; margin = 5PlotsBase.mm)))
+    end
+    # one color for all the points, rather than a gradient, github.com/JuliaPlots/Plots.jl/issues/5442
+    with(:gr) do
+        for f in (corrplot, cornerplot), color in (:steelblue, "#4682b4", PlotsBase.colorant"steelblue")
+            for pl in (f(M; markercolor = color), f(M; markercolor = color, group = rand(StableRNG(1), 1:2, 1_000)))
+                colors = [s[:markercolor] for sp in pl.subplots for s in sp.series_list if s[:seriestype] ≡ :scatter && length(s[:x]) > 100]
+                @test !isempty(colors) && all(==(PlotsBase.plot_color(:steelblue)), colors)
+            end
+        end
+        @test length(corrplot(M; markercolor = :black, colorbar = true).subplots) == 16
+    end
+
+    # `histpct = 0` leaves the histograms out, github.com/JuliaPlots/Plots.jl/issues/5491
+    with(:gr) do
+        for (compact, n) in ((false, 16), (true, 6))
+            pl = cornerplot(M; histpct = 0, compact, label = ["a", "b", "c", "d"])
+            @test length(pl.subplots) == n
+            @test all(sp -> sp.series_list[1][:seriestype] ≡ :scatter, pl.subplots)
+            @test pl[n][:xaxis][:guide] == (compact ? "c" : "d") && pl[n][:yaxis][:guide] == ""
+        end
+        pl = cornerplot(M[:, 1:2]; histpct = 0, compact = true)
+        @test only(pl.subplots).series_list[1][:x] == M[:, 1]
+    end
+
+    # densities, quantiles and other panels, github.com/JuliaPlots/Plots.jl/issues/5491 and 5442
+    with(:gr) do
+        types(sp) = [s[:seriestype] for s in sp.series_list]
+        N = M[:, 1:2]  # the panels are: top, top, scatter, scatter, right, scatter, scatter, right
+        pairs = [3, 4, 6, 7]
+        for (st, drawn) in (
+                :density => [:contour], :histogram2d => [:heatmap], :hist2d => [:heatmap],
+                (:histogram2d, :density) => [:heatmap, :contour],
+                (:scatter, :density) => [:scatter, :path, :contour],
+            )
+            pl = cornerplot(N; seriestype = st)
+            @test length(pl[1].series_list) == length(cornerplot(N)[1].series_list)
+            @test all(==(drawn), types.(pl.subplots[pairs]))
+            @test all(sp -> sp[:colorbar] ≡ :none, pl.subplots[pairs])
+            @test pl[3][:yaxis][:guide] == "x1" && pl[7][:xaxis][:guide] == "x2"
+        end
+        @test types(cornerplot(N; smooth = false)[3]) == [:scatter]
+        @test_throws ArgumentError cornerplot(N; seriestype = [:scatter, :density])
+
+        pl = cornerplot(N; density = true)
+        @test all(i -> types(pl[i]) == [:path], (1, 2, 5, 8))
+        @test all(i -> maximum(pl[i][1][:y]) == 1, (1, 2))
+        @test all(i -> maximum(pl[i][1][:x]) == 1, (5, 8))
+        @test all(i -> all((minimum(M[:, i]) .≤ pl[i][1][:x]) .& (pl[i][1][:x] .≤ maximum(M[:, i]))), (1, 2))  # trimmed
+
+        q = quantile(M[:, 2], [0.25, 0.75])
+        for density in (false, true)
+            pl = cornerplot(N; quantiles = [0.25, 0.75], density)
+            @test filter(isfinite, unique(pl[2][end][:x])) ≈ q  # vertical on top
+            @test filter(isfinite, unique(pl[8][end][:y])) ≈ q  # and horizontal on the right
+            @test collect(ylims(pl[3])) ≈ collect(ylims(pl[5]))  # the right panels keep the rows' limits
+        end
+
+        # the rows of each group, in its color
+        g = repeat([1, 2], 500)
+        pl = cornerplot(N; group = g, quantiles = true, density = true, seriestype = (:scatter, :density))
+        @test [first(s[:x]) for s in pl[1].series_list[2:2:end]] ≈ [median(M[g .== i, 1]) for i in 1:2]
+        colors = [s[:markercolor] for s in pl[3].series_list if s[:seriestype] ≡ :scatter]
+        @test [s[:linecolor] for s in pl[3].series_list if s[:seriestype] ≡ :contour] == colors
+        @test [s[:linecolor] for s in pl[1].series_list[1:2:end]] == colors
+        @test [s[:linecolor] for s in pl[1].series_list[2:2:end]] == colors
+        pl = cornerplot(N; group = g, color = :red, seriestype = (:scatter, :density))
+        @test all(s -> s[:markercolor] == PlotsBase.plot_color(:red), filter(s -> s[:seriestype] ≡ :scatter, pl[3].series_list))
+    end
+
+    # `@df` names the panels of a vector of columns
+    pl = @df (a = M[:, 1], b = M[:, 2]) corrplot([:a, :b])
+    @test (pl[1][:yaxis][:guide], pl[4][:xaxis][:guide]) == ("a", "b")
+end
+
+@testset "layout order (#2047)" begin
+    M = randn(StableRNG(1337), 100, 3)
+    # what each cell of the figure shows
+    cells(l::PlotsBase.GridLayout) = map(cells, l.grid)
+    cells(sp::PlotsBase.Subplot) = [s[:y] for s in sp.series_list]
+    cells(l) = nothing
+    for f in (
+            () -> corrplot(M), () -> corrplot(M; colorbar = true), () -> cornerplot(M),
+            () -> cornerplot(M; compact = true), () -> marginalhist(M[:, 1], M[:, 2]),
+            () -> marginalscatter(M[:, 1], M[:, 2]), () -> marginalkde(M[:, 1], M[:, 2]),
+        )
+        column = PlotsBase.with(f, PlotsBase.LAYOUT_ORDER => :column)
+        @test isequal(cells(column.layout), cells(f().layout))
+    end
 end
 
 @testset "boxplot / dotplot / violin" begin
@@ -507,6 +803,16 @@ end
         @test all(==(1), dotplot(x)[1][1][:x])
     end
 
+    # the points of a dotplot are drawn with the markers of a scatter
+    with(:gr) do
+        for mode in (:density, :uniform, :none)
+            s = dotplot(["a", "a", "b"], [1.0, 2.0, 3.0]; mode)[1][1]
+            @test s[:seriestype] ≡ :scatter
+            @test s[:markershape] ≡ :circle
+        end
+        @test dotplot(["a"], [1.0, 2.0]; markershape = :none)[1][1][:markershape] ≡ :none
+    end
+
     # a dotplot or boxplot of the same data sits on the violin (#4958)
     with(:gr) do
         y = randn(StableRNG(1337), 30, 3)
@@ -520,12 +826,39 @@ end
         @test center.(boxes) ≈ 1:3
     end
 
+    # dotplot skips NaN and missing values
+    with(:gr) do
+        for y in ([1.0, 2.0, NaN, 3.0, 2.5], [1.0, 2.0, missing, 3.0, 2.5])
+            s = dotplot(["a"], y; mode = :none)[1][1]
+            @test sort(s[:y]) == [1.0, 2.0, 2.5, 3.0]
+            @test length(s[:x]) == 4
+        end
+    end
+
     # weighted quartiles and median (#5514)
     with(:gr) do
         y, w = 1.0:10, [ones(9); 10]
         ys = filter(isfinite, boxplot(y; weights = w)[1][1][:y])
         @test all(q -> any(≈(q), ys), quantile(y, weights(w), [0.25, 0.5, 0.75]))
         @test !any(q -> any(≈(q), ys), quantile(y, [0.25, 0.75]))
+    end
+
+    # whiskers at two quantiles (#5415)
+    with(:gr) do
+        y = collect(1.0:101)
+        box, out = boxplot(y; whisker_range = (0.05, 0.9))[1].series_list
+        @test extrema(filter(isfinite, box[:y])) == (6, 91)
+        @test out[:y] == [1:5; 92:101]
+        sl = boxplot(y; whisker_range = (0.05, 0.9), outliers = false)[1].series_list
+        @test !any(s -> s[:seriestype] ≡ :scatter, sl)
+        inner = boxplot(y; whisker_range = (0.4, 0.6))[1][1]
+        @test extrema(filter(isfinite, inner[:y])) == (26, 76)
+        w = [ones(100); 100]
+        ws = filter(isfinite, boxplot(y; weights = w, whisker_range = (0.05, 0.9))[1][1][:y])
+        @test collect(extrema(ws)) ≈ quantile(y, weights(w), [0.05, 0.9])
+        for r in ((5, 95), (0.9, 0.1), (0.1, 0.5, 0.9))
+            @test_throws ArgumentError boxplot(y; whisker_range = r)
+        end
     end
 end
 
@@ -555,8 +888,25 @@ end
 end
 
 @testset "interaction" begin
-    dv = dataviewer(iris)
-    @test true
+    with(:gr) do
+        dv = dataviewer(iris)
+        dv[:x][] = [:SepalLength]
+        dv[:plot_type][] = StatsPlots.histogram
+        dv[:plot_button][] = 1
+        bins = map((3, 80)) do nbins
+            dv[:nbins][] = nbins
+            sleep(1)  # the slider is throttled
+            length(dv.output[].series_list[1][:x])
+        end
+        @test bins[1] < bins[2]
+        dv[:x][] = [:SepalLength, :SepalWidth]
+        dv[:plot_type][] = StatsPlots.plot
+        dv[:plot_button][] = 2
+        @test [s[:label] for s in dv.output[].series_list] == ["SepalLength", "SepalWidth"]
+        io = IOBuffer()
+        show(io, MIME("image/png"), dv.output[])
+        @test position(io) > 0
+    end
 end
 
 @testset "boxplot" begin
@@ -871,6 +1221,12 @@ end
     @test (@df t zip(:a, :b) |> collect .|> sum) == [5.0, 7.0, 9.0]
 end
 
+@testset "@df heatmap of long data (#5493)" begin
+    t = (x = iris.Species[[51, 1, 51]], y = ["p", "p", "q"], z = [1, 2, 3])
+    pl = @df t heatmap(:x, :y, :z)
+    @test isequal(pl[1][1][:z].surf, [2.0 1.0; NaN 3.0])
+end
+
 @testset "2d density, equal area bins and wand scales" begin
     x, y = sin.(1:50), cos.(1:50)
     with(:gr) do
@@ -891,8 +1247,69 @@ end
     y[3, 5] = NaN
     with(:gr) do
         @test !any(isnan, errorline(1:10, y; errortype = :percentile)[1][1][:y])
+        # an `x` without values has no band, as with `:std`
+        lower, upper = errorline(1:2, [1 2 3; NaN NaN NaN]; errortype = :percentile)[1][1][:ribbon]
+        @test isequal(vec(lower), [0.5, NaN]) && isequal(vec(upper), [0.5, NaN])
         @test length(errorline(1:10, y; errorstyle = :plume, color_palette = :Set1_3).series_list) == 21
         @test length(errorline(1:10, y; errorstyle = :stick, secondarycolor = :red).series_list) > 1
     end
     @test_throws "axes must be [x, repeat, group]" errorline(1:10, rand(4, 10, 2))
+    sem = errorline(1:2, [1 2 3 NaN; 1 2 3 6]; errortype = :sem)[1][1][:ribbon]
+    @test vec(sem) ≈ [std(1:3) / sqrt(3), std([1, 2, 3, 6]) / 2]
+end
+
+@testset "gantt" begin
+    # the bars of a series as `(row, from, to)`
+    bars(s) = [((s[:y][i] + s[:y][i + 2]) / 2, s[:x][i + 1], s[:x][i]) for i in 1:6:length(s[:x])]
+    shapes(pl) = [s for s in pl[1].series_list if s[:seriestype] ≡ :shape]
+    rows(pl) = PlotsBase.get_ticks(pl[1], pl[1][:yaxis])[2]
+    names = ["design", "build", "test"]
+    start, stop = Date.(2021, [1, 4, 9]), Date.(2021, [5, 10, 12])
+    days = Dates.value
+    with(:gr) do
+        pl = gantt(names, start, stop)
+        @test bars(only(shapes(pl))) == collect(zip([0.5, 1.5, 2.5], days.(start), days.(stop)))
+        @test rows(pl) == names
+        @test pl[1][:yaxis][:flip] && !pl[1][:xaxis][:flip]
+        @test pl[1][:legend_position] ≡ :none
+        @test PlotsBase.get_ticks(pl[1], pl[1][:xaxis])[2][1] == "2021-02-01"
+
+        # a duration instead of an end
+        pl = gantt(names, start, Month.([4, 6, 3]))
+        @test bars(only(shapes(pl))) == bars(only(shapes(gantt(names, start, stop))))
+
+        # dates and datetimes together
+        for (a, b) in ((start, DateTime.(stop)), (DateTime.(start), stop))
+            @test bars(only(shapes(gantt(names, a, b)))) ==
+                collect(zip([0.5, 1.5, 2.5], days.(DateTime.(start)), days.(DateTime.(stop))))
+        end
+
+        # numeric names are rows too, and a name given twice has one row
+        pl = gantt([3, 1, 3], [11, 14, 16], [13, 18, 19])
+        @test bars(only(shapes(pl))) == [(0.5, 11, 13), (1.5, 14, 18), (0.5, 16, 19)]
+        @test rows(pl) == ["3", "1"]
+
+        # the rows keep the order of `names`, each group its own starts
+        pl = gantt(names, start, stop; group = ["a", "b", "a"])
+        a, b = shapes(pl)
+        @test bars(a) == [(0.5, days(start[1]), days(stop[1])), (2.5, days(start[3]), days(stop[3]))]
+        @test bars(b) == [(1.5, days(start[2]), days(stop[2]))]
+        @test [a[:label], b[:label]] == ["a", "b"]
+        @test rows(pl) == names
+        @test pl[1][:legend_position] ≢ :none
+
+        pl = gantt(names, [1, 4, 6], [3, 8, 9])
+        gantt!(pl, ["design"], [5], [7])
+        @test bars(shapes(pl)[2]) == [(0.5, 5, 7)]
+        @test pl[1][:yaxis][:flip]
+
+        # `xflip` acts on the rows, since `bar` is permuted
+        pl = gantt(names, [1, 4, 6], [3, 8, 9]; xflip = false, color = :red, bar_width = 0.8)
+        @test !pl[1][:yaxis][:flip]
+        s = only(shapes(pl))
+        @test s[:fillcolor] == PlotsBase.plot_color(:red)
+        @test s[:y][3] - s[:y][1] ≈ 0.8
+    end
+    @test_throws "same length, got 3, 2 and 3" gantt(names, [1, 4], [3, 8, 9])
+    @test_throws "same length, got 3, 3 and 1" gantt(names, start, [Day(1)])
 end

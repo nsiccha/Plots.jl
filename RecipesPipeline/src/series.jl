@@ -22,8 +22,8 @@ function _prepare_series_data(a::AbstractArray{T}) where {T <: MaybeNumber}
 end
 _prepare_series_data(a::Base.SkipMissing) = collect(a)
 _prepare_series_data(a::AbstractArray{<:Missing}) = fill(NaN, axes(a))
-_prepare_series_data(a::AbstractArray{<:MaybeString}) =
-    replace(x -> ismissing(x) ? "" : x, a)
+# a `missing` string is a gap, as a `missing` number is, rather than a category of its own
+_prepare_series_data(a::AbstractArray{<:MaybeString}) = map(x -> ismissing(x) ? NaN : x, a)
 _prepare_series_data(s::Surface{<:AMat{<:MaybeNumber}}) =
     Surface(_prepare_series_data(s.surf))
 _prepare_series_data(s::Surface) = s  # non-numeric Surface, such as an image
@@ -159,9 +159,15 @@ end
             # add a new series
             di = copy(plotattributes)
             xi, yi, zi = xs[mod1(i, mx)], ys[mod1(i, my)], zs[mod1(i, mz)]
-            di[:x], di[:y], di[:z] = _compute_xyz(xi, yi, zi, nice_error)
+            x, y, z = _compute_xyz(xi, yi, zi, nice_error)
 
-            push!(series_list, RecipeData(di, ()))
+            if yi isa Function && isnothing(z) && eltype(y) <: Complex
+                # the recipes ran before `y` was known, so run those for complex values now
+                push!(series_list, RecipeData(di, (x, y)))
+            else
+                di[:x], di[:y], di[:z] = x, y, z
+                push!(series_list, RecipeData(di, ()))
+            end
         end
     end
     nothing  # don't add a series for the main block

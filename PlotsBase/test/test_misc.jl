@@ -359,12 +359,17 @@ with(:gr) do
         # github.com/JuliaPlots/Plots.jl/issues/4692: without them, the triangles of the points seen from above
         svg = sprint(show, MIME("image/svg+xml"), mesh3d(x, y, z; fillcolor = :blue))
         @test count("fill=\"#0000ff\"", svg) == 2
+        svg = sprint(show, MIME("image/svg+xml"), mesh3d(x, y, z; c = cgrad([:red, :blue])))
+        @test count("fill=\"#ff0000\"", svg) == 2
         @test_throws "equally sized" show(IOBuffer(), MIME("image/png"), mesh3d(x, y, z; connections = ([0], [1, 2], [2])))
         @test_throws "Unsupported `:connections` type" show(IOBuffer(), MIME("image/png"), mesh3d(x, y, z; connections = 1))
         haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
             pl = mesh3d(x, y, z)
             show(IOBuffer(), MIME("image/png"), pl)
             @test length(only(pl[1][1][:serieshandle]).get_paths()) == 2
+            pl = mesh3d(x, y, z; c = cgrad([:red, :blue]))
+            show(IOBuffer(), MIME("image/png"), pl)
+            @test allequal(eachrow(PythonPlot.pyconvert(Matrix{Float64}, only(pl[1][1][:serieshandle]).get_facecolor())))
         end
 
         # github.com/JuliaPlots/Plots.jl/pull/3835#issue-1002117649
@@ -512,6 +517,11 @@ end
     # matrices of columns are labeled column by column
     @test labels(PlotsBase.@df t plot(:a, [:b Symbol("a b")])) == ["b", "a b"]
     @test labels(PlotsBase.@df t plot(:a, hcat(:b, :a))) == ["b", "a"]
+    # as is a vector of columns, but not one of values
+    @test labels(PlotsBase.@df t plot(:a, [:b, Symbol("a b")])) == ["b", "a b"]
+    @test labels(PlotsBase.@df t plot(:a, [1, 2, 3])) == [""]
+    # the groups name the series of a grouped call
+    @test labels(PlotsBase.@df t plot(:a, [:b, Symbol("a b")]; g = [1, 1, 2])) == ["1", "1", "2", "2"]
     # curly braces build a named tuple of columns, expressions and variables
     c = 1
     @test (PlotsBase.@df t identity({:a, s = :b, c})) == (a = t.a, s = t.b, c = 1)
@@ -527,4 +537,99 @@ end
     @test_throws ErrorException("Only tables are supported") PlotsBase.@df 1 plot(:a)
     @test_throws ErrorException PlotsBase.DF.df_helper(:x, :y)
     @test PlotsBase.DF.column_names(Any[(a = 1,)]) == (:a,)
+end
+
+@testset "anynan skips arguments that have no NaN" begin
+    @test !PlotsBase.Commons.anynan(1, (["a"],))
+    @test PlotsBase.Commons.anynan(1, ([NaN], ["a"]))
+end
+
+@testset "examples are run with their imports qualified" begin
+    @test PlotsBase.replace_module(:(using Foo, Bar)) == :(using PlotsBase.Foo, PlotsBase.Bar)
+    @test PlotsBase.replace_module(:(import Foo)) == :(import PlotsBase.Foo)
+    @test PlotsBase.replace_module(:(using PlotsBase)) == :(using PlotsBase)
+    @test PlotsBase.replace_module(:(import Foo: bar)) == :(import Foo: bar)
+    @test PlotsBase.replace_module(:(f(x))) == :(f(x))
+    @test PlotsBase.replace_module(1) == 1
+    with(:gr) do
+        pl = PlotsBase.test_examples(1)
+        @test pl isa PlotsBase.Plot && !isempty(pl.series_list)
+    end
+end
+
+struct UnimplementedBackend <: PlotsBase.AbstractBackend end
+
+@testset "a backend that does not implement its traits says so" begin
+    @test_logs (:info, r"backend_name.*not implemented") PlotsBase.backend_name(UnimplementedBackend())
+    @test_logs (:info, r"backend_package_name.*not implemented") PlotsBase.backend_package_name(UnimplementedBackend())
+end
+
+struct PredicatesOnlyBackend <: PlotsBase.AbstractBackend end
+PlotsBase.is_style_supported(::PredicatesOnlyBackend, style::Symbol) = style ≡ :dash
+
+@testset "a backend without supported_* methods or series types (#4440)" begin
+    @test PlotsBase.supported_styles(PredicatesOnlyBackend()) == [:dash]
+    for f in (:supported_attrs, :supported_seriestypes, :supported_markers, :supported_scales)
+        @test isempty(getfield(PlotsBase, f)(UnimplementedBackend()))
+    end
+    # `markershape = :auto` with no marker to pick from
+    @test PlotsBase.Commons.autopick_ignore_none_auto(Symbol[], 1) ≡ :auto
+    @test_throws "is_seriestype_supported" RecipesBase.apply_recipe(Dict{Symbol, Any}(), Val{:path}, 1, 2, 3)
+end
+
+@testset "_check_installed" begin
+    @test_logs (:warn, r"package `NoSuchPackage` is not installed") PlotsBase._check_installed("NoSuchPackage"; warn = false) ≡ nothing
+    @test PlotsBase._check_installed(:plotly) isa VersionNumber  # no package to install
+    @test all(p -> p ≡ nothing || string(p) in keys(PlotsBase._compat), values(PlotsBase._backend_packages))
+end
+
+@testset "a deprecated attribute is warned about" begin
+    PlotsBase.Commons._deprecated_attributes[:markersize] = :markersize_new
+    try
+        @test_logs (:warn, r"`markersize` is deprecated.*`markersize_new`"s) scatter(1:3; markersize = 7)
+    finally
+        delete!(PlotsBase.Commons._deprecated_attributes, :markersize)
+        delete!(PlotsBase._already_warned[backend_name()], :markersize)
+    end
+end
+
+@testset "plot! without data changes the series (#2054, #2851)" begin
+    keys_ = (
+        :label, :seriescolor, :linecolor, :fillcolor, :markercolor, :markerstrokecolor,
+        :linealpha, :markeralpha, :fillalpha, :markerstrokealpha, :linewidth, :linestyle, :markershape, :markersize,
+    )
+    attrs(pl) = [s[k] for s in pl.series_list, k in keys_]
+    data = [1 3; 2 1; 3 2]
+    for kw in (
+            (; label = "a"), (; label = ["a" "b"]), (; lab = ["a", "b"]), (; lc = :red), (; c = [:red :blue]),
+            (; color = :auto), (; color = :red, m = 8), (; alpha = 0.3, m = :x), (; line = (:dot, 4, :green)),
+            (; shape = :auto, msc = :red), (; lw = 3, ls = :auto), (; label = false),
+        )
+        @test isequal(attrs(plot!(plot(data); kw...)), attrs(plot(data; kw...)))
+        @test isequal(attrs(plot!(scatter(data); kw...)), attrs(scatter(data; kw...)))
+    end
+
+    pl = plot(data, layout = 2)
+    first_label = pl[1][1][:label]
+    plot!(pl; label = "s", subplot = 2)
+    @test [s[:label] for s in pl.series_list] == [first_label, "s"]
+
+    # what was set apart from the series color stays so
+    pl = plot(1:3; lc = :green)
+    plot!(pl; color = :red)
+    @test pl[1][1][:linecolor] == RGBA(colorant"green")
+    @test pl[1][1][:fillcolor] == RGBA(colorant"red")
+
+    # error bars follow the line color, and keep their caps
+    pl = plot(1:3; yerror = 0.1)
+    caps = pl[1][2][:markershape]
+    plot!(pl; lc = :red, m = :square, label = "e")
+    @test [s[:linecolor] for s in pl.series_list] == fill(RGBA(colorant"red"), 2)
+    @test [s[:markershape] for s in pl.series_list] == [:rect, caps]
+    @test [s[:label] for s in pl.series_list] == ["e", ""]
+
+    pl = plot(1:3)
+    @test_logs (:warn, r"`seriestype` of a series") plot!(pl; seriestype = :scatter)
+    @test pl[1][1][:seriestype] ≡ :path
+    @test_logs plot!(plot(); lw = 2)
 end

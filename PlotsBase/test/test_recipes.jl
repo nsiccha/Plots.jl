@@ -29,6 +29,11 @@ using OffsetArrays
         @test pl[1][1][:x] == [1, 3]
         @test pl[1][1][:y] == [1, 2]
     end
+    with(:gr) do
+        @test spy([1 0; 0 2])[1][:aspect_ratio] == 1
+        @test spy([1 0; 0 2]; aspect_ratio = :none)[1][:aspect_ratio] ≡ :none
+        @test spy([1 0; 0 2]; aspect_ratio = 2)[1][:aspect_ratio] == 2
+    end
 end
 
 @testset "Recipe keywords named like an alias (#4427)" begin
@@ -90,6 +95,12 @@ end
     sts = [s[:seriestype] for s in pl[1].series_list]
     @test :mesh3d in sts && :path3d in sts
     @test length(only(s for s in pl[1].series_list if s[:seriestype] ≡ :mesh3d)[:connections]) == 2
+    # a value for each polygon, shared by its triangles
+    xs, ys = [0, 1, 1, 0, NaN, 2, 3, 3], [0, 0, 1, 1, NaN, 0, 0, 1]
+    pl = plot(xs, ys, zeros(8); seriestype = :shape, fill_z = [1, 2])
+    @test only(s for s in pl[1].series_list if s[:seriestype] ≡ :mesh3d)[:fill_z] == [1, 1, 2]
+    pl = plot(xs, ys, zeros(8); seriestype = :shape, fillcolor = [:red, :blue])
+    @test only(s for s in pl[1].series_list if s[:seriestype] ≡ :mesh3d)[:fillcolor] == PlotsBase.plot_color.([:red, :red, :blue])
     # with no polygon to fill, only the outline is drawn
     pl = plot([0, 1], [0, 1], [0, 1]; seriestype = :shape)
     @test [s[:seriestype] for s in pl[1].series_list] == [:path3d]
@@ -108,6 +119,31 @@ end
     @test sizes(@test_nowarn plot(v, v; kwsize = 8)) == (8, 8)
     @test sizes(plot(v, v)) == (14, 14)
     @test first(sizes(@test_nowarn plot(v, 1:3; kwsize = 8))) == 8
+end
+
+@testset "A type recipe applies to the elements of a vector (#4000)" begin
+    struct WrappedSeries
+        v::Vector{Int}
+    end
+    @recipe f(::Type{WrappedSeries}, w::WrappedSeries) = w.v
+    a, b = [1, 2, 3], [4, 5, 6]
+    wa, wb = WrappedSeries(a), WrappedSeries(b)
+    for pl in (plot([wa, wb]), plot(1:3, [wa, wb]), plot(1:3, [a, wb]), plot([wa, wb], [a, b]))
+        @test pl.n == 2
+        @test pl[1][2][:y] in (a, b)
+    end
+    @test [s[:y] for s in plot(1:3, [a, wb]).series_list] == [a, b]
+    # each element gets the keywords of the type recipe
+    struct OffsetSeries
+        v::Vector{Int}
+    end
+    @recipe function f(::Type{OffsetSeries}, o::OffsetSeries; offset = 0)
+        o.v .+ offset
+    end
+    for v in ([OffsetSeries(a), OffsetSeries(b)], [a .+ 1, OffsetSeries(b)])
+        pl = @test_logs plot(v; offset = 1)
+        @test [s[:y] for s in pl.series_list] == [a .+ 1, b .+ 1]
+    end
 end
 
 @testset "Series" begin
@@ -135,6 +171,30 @@ end
     @test pl[1][2][:y] ≈ [1, 4] && pl[2][2][:y] ≈ [1, 16]
     @test_throws "2d data only" plot3d(1:5, 1:5, 1:5; smooth = true)
     @test plot([1, 2, 3], [2, 4, 6]; smooth = true)[1][2][:y] ≈ [2, 6]
+    # a function as `smooth` fits the curve drawn over the range of the data (#5525)
+    seen = []
+    square(x, y) = (push!(seen, (x, y)); t -> t^2)
+    s = plot([3, 1, NaN, 2, 4, 5], [9, 1, 4, missing, 16, NaN]; smooth = square)[1][2]
+    @test only(seen) == ([3.0, 1.0, 4.0], [9.0, 1.0, 16.0])
+    @test issorted(s[:x]) && extrema(s[:x]) == (1, 4) && s[:y] == s[:x] .^ 2
+    # it gets the data itself, and on a log axis is sampled evenly along it
+    empty!(seen)
+    s = plot([3, 30, 300], [1, 2, 3]; smooth = square, xscale = :log10)[1][2]
+    @test only(seen)[1] == [3, 30, 300]
+    @test extrema(s[:x]) == (3, 300) && all(≈(s[:x][2] / s[:x][1]), s[:x][2:end] ./ s[:x][1:(end - 1)])
+    empty!(seen)
+    plot([-1, 1, 10], [1, 2, 3]; smooth = square, xscale = :log10)
+    @test only(seen) == ([1, 10], [2, 3])
+    @test added(plot(y; smooth = [square false])) == [1]
+    pl = plot(y; smooth = [true square])
+    @test length(pl[1][2][:x]) == 2 && length(pl[1][4][:x]) == 200
+    empty!(seen)
+    pl = scatter(1:6, 1:6; group = [1, 2, 1, 2, 1, 2], smooth = square)
+    scatter!(pl, 7:9, 1:3; smooth = square)
+    @test first.(seen) == [[1, 3, 5], [2, 4, 6], [7, 8, 9]]
+    dates = Date(2020):Day(1):Date(2020, 1, 5)
+    s = plot(dates, 1:5; smooth = (x, y) -> t -> first(y))[1][2]
+    @test extrema(s[:x]) == Dates.value.((first(dates), last(dates)))
     @test added(plot(y; yerror = [nothing 0.5])) == [2]
     @test added(plot(y; xerror = [0.5 nothing])) == [1]
     @test added(plot(y; yerror = [0.5 1])) == [1, 2]
@@ -150,6 +210,10 @@ end
     @test eb[:linecolor] == eb[:markercolor] == PlotsBase.plot_color(:blue)
     eb = plot(1:3; yerror = 1, linecolor = :red)[1][2]
     @test eb[:linecolor] == eb[:markercolor] == PlotsBase.plot_color(:red)
+    # the caps take the color of the bars, and `errorbar_capsize` for their size (#2156)
+    @test plot(1:3; yerror = 1, markerstrokecolor = :red, markercolor = :blue)[1][2][:markercolor] == PlotsBase.plot_color(:red)
+    @test plot(1:3; yerror = 1, markersize = 3, errorbar_capsize = 8)[1][2][:markersize] == 8
+    @test plot(1:3; yerror = 1, markersize = 3)[1][2][:markersize] == 3
 
     # an error bar does not carry the annotations of its data points (#5448)
     pl = plot(1:3; yerror = 1, series_annotations = ["a", "b", "c"])
@@ -161,6 +225,11 @@ end
     @test bars(plot(1:3; yerror = (0.1, 0.3))) ≈ [0.9, 1.3, 1.9, 2.3, 2.9, 3.3]
     @test bars(plot(1:3; yerror = ([0.1, 0.2, 0.3], 0.5))) ≈ [0.9, 1.5, 1.8, 2.5, 2.7, 3.5]
     @test isequal(quiver(1:3, 1:3; quiver = (1, 0.5))[1][1][:y], quiver(1:3, 1:3; quiver = (ones(3), fill(0.5, 3)))[1][1][:y])
+    # a `missing` error leaves its point without a bar, and a `missing` among strings is a gap, not a category (#1706)
+    @test bars(plot(1:3; yerror = [0.1, missing, 0.3])) ≈ [0.9, 1.1, 2.7, 3.3]
+    @test bars(plot(1:3; yerror = ([0.1, missing, 0.3], 0.5))) ≈ [0.9, 1.5, 2.7, 3.5]
+    pl = scatter(["a", missing, "c"], [1, 2, 3])
+    @test pl[1][:xaxis][:discrete_values] == ["a", "c"] && isnan(pl[1][1][:x][2])
 end
 @testset "error bars with a ribbon or fillrange" begin
     # the error bars do not take the ribbon or fill of their data series, #4457
@@ -175,6 +244,39 @@ end
     end
 end
 
+@testset "a function of two variables without a grid (#3946)" begin
+    f(x, y) = x + 2y
+    for (plotf, st) in ((surface, :surface), (contour, :contour), (contourf, :contour), (heatmap, :heatmap), (wireframe, :wireframe))
+        s = plotf(f)[1][1]
+        @test s[:seriestype] ≡ st
+        @test extrema(s[:x]) == extrema(s[:y]) == (-5, 5)
+        @test s[:z].surf == [f(x, y) for y in s[:y], x in s[:x]]
+        s = plotf(f, 0, 1, 2, 3)[1][1]
+        @test extrema(s[:x]) == (0, 1) && extrema(s[:y]) == (2, 3)
+    end
+    s = heatmap(f; xlims = (0, 1), ylims = (2, 3))[1][1]
+    @test extrema(s[:x]) == (0, 1) && extrema(s[:y]) == (2, 3)
+    pl = scatter([1, 2], [3, 4])
+    contour!(pl, f)
+    @test extrema(pl[1][2][:x]) == (1, 2)
+    @test extrema(plot(sin)[1][1][:x]) == (-5, 5)
+end
+
+@testset "histogram2d normalized along one direction (#1564)" begin
+    # no sample has x in the middle bin
+    x, y = [0.5, 0.5, 0.5, 2.5], [0.5, 0.5, 1.5, 1.5]
+    bins = (0:3, 0:2)
+    z(; kw...) = histogram2d(x, y; bins, kw...)[1][1][:z].surf
+    @test isequal(z(normalize = :y), [2 / 3 NaN NaN; 1 / 3 NaN 1])
+    @test isequal(z(normalize = :x), [1 NaN NaN; 0.5 NaN 0.5])
+    @test z(normalize = :y, show_empty_bins = true) ≈ [2 / 3 0 0; 1 / 3 0 1]
+    @test isequal(z(normalize = :y, weights = [1, 1, 6, 5]), [0.25 NaN NaN; 0.75 NaN 1])
+    pl = histogram2d(x, y; bins, normalize = :y)
+    @test PlotsBase.get_clims(pl[1]) == (1 / 3, 1)
+    pl = histogram3d(x, y; bins, normalize = :y)
+    @test maximum(s -> maximum(s[:z]), pl[1].series_list) == 1
+end
+
 @testset "complex numbers" begin
     # each column of a complex matrix is a series in the complex plane, #4989
     pl = plot([[1 + 0.5im, 0.5 + 1im] [2 + 2im, 3 + 3im]])
@@ -185,6 +287,18 @@ end
     pl = plot(1:2, [1 + 2im, 3 + 4im])
     @test pl[1][1][:y] == [1, 3] && pl[1][1][:z] == [2, 4]
     @test pl[1][:zaxis][:guide] == "Im(y)"
+    # also when `y` is given as a function, #1517
+    t = range(0, 4pi, 50)
+    pl = plot(t, s -> exp(im * s))
+    @test pl[1][1][:seriestype] ≡ :path3d && pl[1][1][:x] == t
+    @test pl[1][1][:y] ≈ cos.(t) && pl[1][1][:z] ≈ sin.(t)
+    @test pl[1][:yaxis][:guide] == "Re(y)" && pl[1][:zaxis][:guide] == "Im(y)"
+    pl = plot(t, [s -> exp(im * s), s -> 2im * s]; label = ["a" "b"])
+    @test [s[:label] for s in pl[1].series_list] == ["a", "b"]
+    @test pl[1][2][:y] == zero(t) && pl[1][2][:z] == 2t
+    # a real function stays in 2d
+    pl = plot(t, sin)
+    @test pl[1][1][:seriestype] ≡ :path && pl[1][1][:z] ≡ nothing
 end
 
 @testset "lens!" begin
@@ -192,6 +306,45 @@ end
     lens!(pl, [1, 2], [1, 2], inset = (1, bbox(0.0, 0.0, 0.2, 0.2)), colorbar = false)
     @test length(pl.series_list) == 4
     @test pl[2][:colorbar] ≡ :none
+end
+
+@testset "lens! on a permuted series" begin
+    pl = bar(1:10; permute = (:x, :y))
+    lens!(pl, [2, 4], [2, 5]; inset = (1, bbox(0.5, 0.5, 0.4, 0.4)))
+    bars = pl[1].series_list[1]
+    drawn = pl[2].series_list[1]
+    @test isequal(drawn[:x], bars[:x]) && isequal(drawn[:y], bars[:y])
+
+    pl = plot(1:10, (1:10) .^ 2; permute = (:x, :y), ribbon = 8)
+    lens!(pl, [20, 50], [2, 5.5]; inset = (1, bbox(0.5, 0.5, 0.4, 0.4)))
+    band, line = pl[2].series_list
+    @test band[:x] == pl[1].series_list[1][:x] && line[:fillrange] ≡ nothing
+end
+
+@testset "lens! on log and flipped axes" begin
+    log = (xscale = :log10, yscale = :log10)
+    flip = (xflip = true, yflip = true)
+    for kw in ((;), log, (xscale = :log10,), (yscale = :log10,), flip, (; log..., flip...))
+        pl = plot(1:100, (1:100) .^ 2; kw...)
+        limits = [PlotsBase.xlims(pl[1]), PlotsBase.ylims(pl[1])]
+        lens!(pl, [5, 20], [25, 400]; inset = (1, bbox(0.1, 0.1, 0.3, 0.3)))
+        @test all(PlotsBase.xlims(pl[1]) .≈ limits[1])
+        @test all(PlotsBase.ylims(pl[1]) .≈ limits[2])
+        leader = pl[1].series_list[2]
+        @test length(pl[1].series_list) == 3
+        # where a point is in the plot area, from its left and from its top
+        function place(v, letter)
+            f = PlotsBase.RecipesPipeline.scale_func(pl[1][Symbol(letter, :axis)][:scale])
+            lo, hi = f.(limits[letter ≡ :x ? 1 : 2])
+            t = (f(v) - lo) / (hi - lo)
+            return (letter ≡ :y) ⊻ pl[1][Symbol(letter, :axis)][:flip] ? 1 - t : t
+        end
+        # it starts on the magnified region and ends on the edge of the inset
+        x, y = leader[:x][1], leader[:y][1]
+        @test clamp(x, 5, 20) ≈ x && clamp(y, 25, 400) ≈ y
+        @test x ≈ 5 || x ≈ 20 || y ≈ 25 || y ≈ 400
+        @test max(abs(place(leader[:x][2], :x) - 0.25), abs(place(leader[:y][2], :y) - 0.25)) ≈ 0.15
+    end
 end
 
 @testset "hline, vline colors" begin
@@ -522,6 +675,49 @@ end
     end
 end
 
+@testset "Heatmap of long data (#5493)" begin
+    x, y = ["b", "a", "b", "a", "c"], [2, 1, 1, 2, 1]
+    s = heatmap(x, y, 1:5)[1][1]
+    @test isequal(s[:z].surf, [3.0 2.0 5.0; 1.0 4.0 NaN])
+    @test s[:x] == heatmap(["b", "a", "c"], 1:2, zeros(2, 3))[1][1][:x]
+    @test s[:y] == [1, 2]
+
+    # numbers in ascending order, rows without a position are left out
+    s = heatmap([3, 1, NaN, 1, 3], [20, 10, 10, 20, 10], 1:5)[1][1]
+    @test s[:x] == [1, 3] && s[:y] == [10, 20]
+    @test s[:z].surf == [2 5; 4 1]
+
+    D = PlotsBase.Dates
+    days = D.Date(2024, 1, 1) .+ D.Day.([1, 0, 1, 0])
+    s = heatmap(days, [1, 1, 2, 2], 1:4)[1][1]
+    @test s[:x] == D.value.(days[[2, 1]])
+    @test s[:z].surf == [2 1; 4 3]
+
+    # a matrix for each group
+    pl = heatmap([1, 2, 3, 4], [1, 1, 1, 1], 1:4; group = [1, 1, 2, 2])
+    @test [s[:z].surf for s in pl.series_list] == [[1 2], [3 4]]
+
+    @test_throws "more than one value at x = 1.0, y = 2.0" heatmap([1, 1], [2, 2], [3, 4])
+    @test_throws "a grid of 4000 × 4000 cells" heatmap(1:4000, 1:4000, 1:4000)
+end
+
+@testset "Contours and wireframes of long data (#5493)" begin
+    x, y = [2, 1, 3, 1, 3, 2], [1, 2, 1, 1, 2, 2]
+    z = 10 .* y .+ x
+    for f in (contour, contourf, wireframe)
+        s = f(x, y, z)[1][1]
+        @test s[:x] == [1, 2, 3] && s[:y] == [1, 2]
+        @test s[:z].surf == [11 12 13; 21 22 23]
+    end
+    lines(args...) = contour3d(args...)[1][1][:z]
+    @test isequal(lines(x, y, z), lines(1:3, 1:2, [11 12 13; 21 22 23]))
+    # points which fill no grid, or only part of one, are left as they are, as are surfaces
+    for (f, i) in ((contour, 1:5), (contour, [1, 1, 2, 3, 4, 5]), (wireframe, 1:5), (surface, 1:6))
+        s = f(x[i], y[i], z[i])[1][1]
+        @test s[:x] == x[i] && s[:z] == z[i]
+    end
+end
+
 @testset "fillrange with dates" begin
     D = PlotsBase.Dates
     d, f = D.Date.(2022:2023), [D.Date(2021, 1, 1), D.Date(2022, 1, 1)]
@@ -707,7 +903,12 @@ end
         lens!(pl, [1, 2], [1, 2]; inset = (1, bbox(0.5, 0.5, 0.3, 0.3)), linestyle = :dash, linewidth = 2)
         @test pl[1][2][:linestyle] ≡ :dash && pl[1][2][:linewidth] == 2
         shapes = [Shape([0, 1, 1], [0, 0, 1]), Shape([2, 3, 3], [0, 0, 1])]
-        @test plot(shapes; fillcolor = [:red, :blue])[1][1][:fillcolor] == RGBA(1, 0, 0, 1)
+        # one series, each shape taking its value of a row or column (#3384)
+        for fc in ([:red, :blue], [:red :blue])
+            pl = plot(shapes; fillcolor = fc)
+            @test length(pl.series_list) == 1 && pl[1][1][:fillcolor] == [RGBA(1, 0, 0, 1), RGBA(0, 0, 1, 1)]
+        end
+        @test isequal(plot(shapes)[1][1][:x], [0, 1, 1, NaN, 2, 3, 3])
         @test length(plot(permutedims(shapes)).series_list) == 2
     end
 end
@@ -718,4 +919,206 @@ end
     s = plot(o; seriestype = :ohlc)[1][1]
     @test isequal(s[:x], ref[:x]) && isequal(s[:y], ref[:y])
     @test isequal(plot([5, 6], o; seriestype = :ohlc)[1][1][:x], ref[:x] .+ 4)
+end
+
+@testset "a series type is not supported when a series type it builds on is not" begin
+    PlotsBase.series_recipe_dependencies(:needs_nothing, :no_such_type)
+    try
+        @test PlotsBase.seriestype_supported(PlotsBase.backend(), :needs_nothing) ≡ :no
+        @test PlotsBase.seriestype_supported(PlotsBase.backend(), :histogram) ≡ :recipe
+    finally
+        delete!(PlotsBase._series_recipe_deps, :needs_nothing)
+    end
+end
+
+@testset "markers on sticks in 3d take the z values and the color of the points" begin
+    points, stick = plot(1:3, 1:3, 1:3; seriestype = :sticks, marker = :circle, marker_z = 1:3).series_list
+    @test points[:seriestype] ≡ :scatter3d && points[:z] == 1:3
+    @test stick[:line_z] == repeat(1:3, inner = 3)
+    @test length(plot(1:3, 1:3, 1:3; seriestype = :sticks, series_annotations = ["a", "b", "c"]).series_list) == 2
+end
+
+@testset "step bins path" begin
+    path = PlotsBase._stepbins_path
+    @test_throws "1 longer" path(0.0:3.0, [1.0, 2.0], 0.0, :identity, :identity)
+    x, y = path(0.0:3.0, [1.0, NaN, 2.0], 0.0, :identity, :identity)
+    @test isequal(x, [0, 0, 1, 1, NaN, 2, 2, 3, 3]) && isequal(y, [0, 1, 1, 0, NaN, 0, 2, 2, 0])
+    x, y = path([0.0, 1.0, 10.0], [1.0, 2.0], 0.0, :log10, :identity)  # a log axis starts at 1e-3 for 0
+    @test x == [1.0e-3, 1.0e-3, 1, 1, 10, 10] && y == [0, 1, 1, 2, 2, 0]
+end
+
+@testset "error bars in 3d stay positive on log axes" begin
+    pos(s, k) = minimum(filter(!isnan, s[k]))
+    @test all(>(0), pos(s, :x) for s in plot(1:3, 1:3, 1:3; xerror = 1:3, xscale = :log10).series_list)
+    @test all(>(0), pos(s, :y) for s in plot(1:3, 1:3, 1:3; yerror = 1:3, yscale = :log10).series_list)
+    @test all(>(0), pos(s, :z) for s in plot(1:3, 1:3, 1:3; zerror = 1:3, zscale = :log10).series_list)
+end
+
+@testset "error bars with markerstrokecolor = :auto take the color of the line" begin
+    pl = plot(1:3; yerror = 1, markerstrokecolor = :auto, linecolor = :red)
+    @test pl.series_list[2][:markerstrokecolor] == RGBA(1, 0, 0, 1)
+end
+
+@testset "a pole far beyond `ylims` does not coarsen a function (#4893)" begin
+    f(x) = x^-6
+    for pl in (plot(f, ylims = (0, 10)), plot([f], -5, 5, ylims = (0, 10)))
+        x, y = pl[1][1][:x], pl[1][1][:y]
+        @test count(v -> 0 ≤ v ≤ 10, y) > 100
+        @test y == f.(x)
+    end
+    y = plot(sqrt, -1, 1, ylims = (0, 1))[1][1][:y]
+    @test any(isnan, y) && all(v -> isnan(v) || v ≥ 0, y)
+end
+
+@testset "the pixel series type scatters a dot per point" begin
+    series = plot(1:3, 4:6; st = :pixel)[1][1]
+    @test series[:seriestype] ≡ :scatter
+    @test series[:markershape] ≡ (PlotsBase.is_marker_supported(:pixel) ? :pixel : :circle)
+    @test series[:markerstrokewidth] == 0
+end
+
+@testset "decimate thins a long line (#1597)" begin
+    xy(pl, i = 1) = (pl.series_list[i][:x], pl.series_list[i][:y])
+    x = 1:1000
+    y = [sinpi(i / 7) * (1 + i / 1000) for i in x]
+    y[555] = 100
+    y0 = copy(y)
+
+    pl = plot(x, y; decimate = 10)
+    xs, ys = xy(pl)
+    @test length(ys) ≤ 40
+    @test issorted(xs) && ys == y[xs] && y == y0
+    for c in 0:9
+        chunk = (100c + 1):(100c + 100)
+        @test extrema(y[xs[in.(xs, Ref(chunk))]]) == extrema(y[chunk])
+    end
+    full = plot(x, y)
+    @test xlims(pl) == xlims(full) && ylims(pl) == ylims(full)
+    @test xy(plot(pl)) == (xs, ys)  # not thinned again
+
+    # gaps inside a chunk, across a chunk border and of whole chunks
+    ym = Vector{Union{Missing, Float64}}(y)
+    gaps = [30:30, 95:105, 201:400]
+    foreach(g -> ym[g] .= missing, gaps)
+    xs, ys = xy(plot(ym; decimate = 10))
+    @test all(i -> isnan(ys[i]) == any(g -> xs[i] in g, gaps), eachindex(ys))
+    for g in gaps
+        @test count(in(g), xs) ≥ 1
+        @test first(g) - 1 in xs && last(g) + 1 in xs
+    end
+
+    # a curve which goes back and forth keeps the limits of both axes
+    t = range(0, 20π, 1000)
+    pl, full = plot(t .* cos.(t), t .* sin.(t); decimate = 10), plot(t .* cos.(t), t .* sin.(t))
+    @test length(xy(pl)[1]) ≤ 60
+    @test xlims(pl) == xlims(full) && ylims(pl) == ylims(full)
+
+    # a log axis leaves out values ≤ 0, so the smallest positive one is kept
+    z = [0.0; range(1, 100, 999)]
+    @test ylims(plot(z; yscale = :log10, decimate = 10)) == ylims(plot(z; yscale = :log10))
+
+    # the chunks of a log axis are equally wide on it
+    v = -1:10_000
+    w = [sinpi(i / 7) + i / 10_000 for i in v]
+    xs, = xy(plot(v, w; xscale = :log10, decimate = 10))
+    for c in 1:10
+        chunk = filter(i -> 10^(0.4(c - 1)) < v[i] ≤ 10^(0.4c), eachindex(v))
+        @test extrema(w[chunk]) == extrema(w[filter(i -> v[i] in xs, chunk)])
+    end
+
+    u = reverse(x)
+    xs, ys = xy(plot(u, y; st = :line, decimate = 10))
+    @test issorted(xs) && ys == y[1001 .- Int.(xs)] && length(ys) ≤ 40
+
+    @test length.(last.(xy.(Ref(plot([y y]; decimate = [10 1000])), 1:2))) == [length(xy(plot(y; decimate = 10))[2]), 1000]
+    @test with(() -> length(xy(plot(y))[2]), :gr; decimate = 10) ≤ 40
+
+    grouped = plot(y; group = isodd.(x), label = ["odd"], decimate = 10).series_list
+    @test all(s -> length(s[:y]) ≤ 40, grouped)
+
+    # left as they are
+    for kw in (
+            (; decimate = 200), (; st = :scatter), (; marker = :circle), (; line_z = x), (; ribbon = 1),
+            (; fillrange = zero(y)), (; series_annotations = string.(x)), (; yerror = y), (; linewidth = x),
+        )
+        @test length(plot(x, y; decimate = 10, kw...).series_list[end][:y]) ≥ 1000
+    end
+    @test length(plot(x, y, y; decimate = 10).series_list[1][:y]) == 1000
+    for bad in (true, 0, 2.5)
+        @test_throws ArgumentError plot(y; decimate = bad)
+    end
+end
+
+@testset "decimate reduces a heatmap to at most n cells per side (#702)" begin
+    cells(pl) = pl.series_list[1][:z].surf
+    z = [sinpi(i / 7) * cospi(j / 11) for i in 1:30, j in 1:1000]
+    z[17, 555], z[4, 111] = 100, -100
+    z0 = copy(z)
+
+    pl, full = heatmap(z; decimate = 100), heatmap(z)
+    @test size(cells(pl)) == (30, 100) && z == z0
+    @test 100 in cells(pl) && -100 in cells(pl)
+    @test cells(pl)[17, 56] == 100 && cells(pl)[4, 12] == -100
+    @test xlims(pl) == xlims(full) && ylims(pl) == ylims(full)
+    @test PlotsBase.get_clims(pl[1]) == PlotsBase.get_clims(full[1])
+    @test cells(plot(pl)) == cells(pl)  # not reduced again
+
+    # a single peak is kept wherever it is
+    for j in 1000:1030
+        w = fill(0.1, 3, 5000)
+        w[2, j] = 1
+        @test maximum(cells(heatmap(w; decimate = 500))) == 1
+    end
+
+    # `f` reduces a block, the last of which can be smaller
+    for f in (maximum, minimum, PlotsBase.Statistics.mean)
+        r = cells(heatmap(z; decimate = (7, f)))
+        @test size(r) == (6, 7)
+        @test r[1, 1] ≈ f(vec(z[1:5, 1:143]))
+        @test r[end, end] ≈ f(vec(z[26:30, 859:1000]))
+    end
+
+    # edges, uneven centers and a log axis keep their limits
+    for (x, y, kw) in ((0:1000, 0:30, (;)), ((1:1000) .^ 2, 1:30, (;)), (1:1000, 1:30, (; xscale = :log10)))
+        a, b = heatmap(x, y, z; decimate = 7, kw...), heatmap(x, y, z; kw...)
+        @test all(xlims(a) .≈ xlims(b)) && ylims(a) == ylims(b)
+    end
+    dates = Date(2000) .+ Day.(0:999)
+    @test xlims(heatmap(dates, 1:30, z; decimate = 7)) == xlims(heatmap(dates, 1:30, z))
+    pl = heatmap(z; permute = (:x, :y), decimate = 100)
+    @test size(cells(pl)) == (100, 30) && ylims(pl) == xlims(full)
+
+    # `NaN` only where a whole block is, and a log colorbar skips what it cannot show
+    w = [fill(NaN, 2, 2) [1 NaN; NaN NaN]; -5 0 3 4; 1 2 -1 -2]
+    @test isequal(cells(heatmap(w; decimate = (2, maximum))), [NaN 1; 2 4])
+    @test isequal(cells(heatmap(w; decimate = 2, colorbar_scale = :log10)), [NaN 1; 1 4])
+
+    pl = heatmap(["a", "b", "c", "d"], 1:2, [1 2 3 4; 5 6 7 8]; decimate = 2)
+    @test size(cells(pl)) == (2, 2) && xlims(pl) == (0, 4)
+
+    # left as they are
+    @test size(cells(heatmap(z; decimate = 1000))) == (30, 1000)
+    @test size(cells(heatmap(z; decimate = 10, fillalpha = fill(0.5, size(z))))) == (30, 1000)
+    @test size(cells(surface(z; decimate = 10))) == (30, 1000)
+    @test size(cells(heatmap(z; decimate = 10, c = palette(:viridis, 5)))) == (10, 10)
+    @test with(() -> size(cells(heatmap(z))), :gr; decimate = 10) == (10, 10)
+    for bad in (true, 0, 2.5, (0, maximum))
+        @test_throws ArgumentError heatmap(z; decimate = bad)
+    end
+    @test length(plot(1:1000, z[1, :]; decimate = (10, maximum)).series_list[1][:y]) ≤ 40
+end
+
+@testset "lens! on a categorical axis" begin
+    cats = ["a", "b", "c", "d", "e"]
+    pl = plot(cats, [1, 3, 2, 4, 3])
+    lens!(pl, ["b", "d"], [1.5, 3]; inset = (1, bbox(0.5, 0.0, 0.4, 0.4)))
+    region = pl[1].series_list[end]
+    @test extrema(region[:x]) == (1.5, 3.5)
+    @test PlotsBase.xlims(pl[2]) == (1.5, 3.5)
+    @test PlotsBase.xticks(pl[2])[2] == ["b", "c", "d"]
+    @test pl[1][:xaxis][:discrete_values] == cats
+    pl = plot(1:5, cats)
+    lens!(pl, [1.5, 3], ["b", "d"]; inset = (1, bbox(0.5, 0.0, 0.4, 0.4)))
+    @test PlotsBase.ylims(pl[2]) == (1.5, 3.5)
+    @test PlotsBase.yticks(pl[2])[2] == ["b", "c", "d"]
 end

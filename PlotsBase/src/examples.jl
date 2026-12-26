@@ -1207,8 +1207,7 @@ const _examples = PlotExample[
                 ),
                 legs,
             )
-            w, h = PlotsBase._plot_defaults[:size]
-            with(scalefonts = 0.5, size = (2w, 2h)) do
+            with(scalefonts = 0.5, size = (1200, 800)) do
                 plot(leg_plots()..., leg_plots(legend_column = -1)...; layout = (6, 3))
             end
         end,
@@ -1240,8 +1239,7 @@ const _examples = PlotExample[
                 ),
                 legs,
             )
-            w, h = PlotsBase._plot_defaults[:size]
-            with(scalefonts = 0.5, size = (2w, 2h)) do
+            with(scalefonts = 0.5, size = (1200, 800)) do
                 plot(leg_plots()..., leg_plots(legend_column = -1)...; layout = (6, 3))
             end
         end,
@@ -1439,13 +1437,16 @@ function test_examples(
     # prevent leaking variables (esp. functions) directly into Plots namespace
     Base.eval(
         m, quote
-            using Random
-            using PlotsBase
+            # COV_EXCL_START
+            # bound here, since they may not be in the environment of the user
+            const Random, PlotsBase = $Random, $PlotsBase
+            using .Random, .PlotsBase
             PlotsBase.Commons.debug!($debug)
             backend($(QuoteNode(pkgname)))
             rng = $rng
             rng ≡ nothing || Random.seed!(rng, PlotsBase.SEED)
             theme(:default)
+            # COV_EXCL_STOP
         end
     )
     (imp = _examples[i].imports) ≡ nothing || Base.eval(m, imp)

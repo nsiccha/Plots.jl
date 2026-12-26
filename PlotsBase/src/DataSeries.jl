@@ -28,6 +28,7 @@ import ..PlotUtils
 using ..PlotsBase: DefaultsDict, RecipesPipeline, KW
 using ..RecipesBase: @recipe
 using ..Commons
+using ..Dates
 
 mutable struct Series
     plotattributes::DefaultsDict
@@ -201,10 +202,42 @@ function contour_levels(series::Series, clims)
     end
     return levels
 end
+
+function has_contour_labels(series::Series)
+    labels = series[:contour_labels]
+    return labels isa Union{Function, AbstractVector} || labels == true || series[:contour_label_positions] ≢ nothing
+end
+
+# a position given like the data, as the number its axis has it at
+coordinate_value(axis, x) = x
+coordinate_value(axis, x::Union{Dates.TimeType, Dates.Period}) = Dates.value(x)
+
+# the texts `contour_labels` gives for `levels`, or `nothing` to label them with their values
+function contour_label_texts(series::Series, levels)
+    labels = series[:contour_labels]
+    labels isa Function && return map(labels, levels)
+    labels isa AbstractVector || return nothing
+    length(labels) == length(levels) && return labels
+    @maxlog_warn "`contour_labels` has $(length(labels)) texts for $(length(levels)) levels, labelling them with their values"
+    return nothing
+end
+
+# for the backends which can only write the values of the levels
+function contour_value_labels(series::Series, backend)
+    series[:contour_labels] isa Union{Function, AbstractVector} &&
+        @maxlog_warn "$backend cannot draw the texts of `contour_labels`, it labels the levels with their values"
+    return has_contour_labels(series)
+end
 # -------------------------------------------------------
 Commons.get_size(series::Series) = Commons.get_size(series.plotattributes[:subplot])
 Commons.get_thickness_scaling(series::Series) =
     Commons.get_thickness_scaling(series.plotattributes[:subplot])
+# shapes sized to hold their annotations follow the fonts
+function Commons.get_category_scaling(series::Series, category::Symbol)
+    anns = series.plotattributes[:series_annotations]
+    category ≡ :markers && anns ≢ nothing && anns.baseshape ≢ nothing && (category = :fonts)
+    return Commons.get_category_scaling(series.plotattributes[:subplot], category)
+end
 
 # -------------------------------------------------------
 struct SeriesSegment
@@ -290,6 +323,28 @@ function series_segments(series::Series, seriestype::Symbol = :path; check = fal
     end
 
     return segments
+end
+
+# backends start the dashes anew at each path, so dashed neighbors drawn alike are joined into one
+function join_segments(series::Series, segments, clims, cbar_scale = :identity; filled = false)
+    look(i) = (
+        get_linestyle(series, i),
+        get_linewidth(series, i),
+        get_linecolor(series, clims, i, cbar_scale),
+        get_linealpha(series, i),
+        filled ? (get_fillcolor(series, clims, i, cbar_scale), get_fillstyle(series, i), get_fillalpha(series, i)) : nothing,
+    )
+    joined = SeriesSegment[]
+    for segment in segments
+        i, rng = segment.attr_index, segment.range
+        prev = isempty(joined) ? nothing : last(joined)
+        if prev ≢ nothing && last(prev.range) == first(rng) && get_linestyle(series, i) ≢ :solid && look(prev.attr_index) == look(i)
+            joined[end] = SeriesSegment(first(prev.range):last(rng), prev.attr_index)
+        else
+            push!(joined, segment)
+        end
+    end
+    return joined
 end
 
 PlotsBase.attr(series::Series, k::Symbol) = series.plotattributes[k]

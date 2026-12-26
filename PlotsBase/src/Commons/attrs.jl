@@ -321,6 +321,9 @@ const _series_defaults = KW(
     :xerror => nothing,
     :yerror => nothing,
     :zerror => nothing,
+    :markevery => nothing,
+    :decimate => nothing,
+    :errorbar_capsize => :auto,
     :ribbon => nothing,
     :quiver => nothing,
     :arrow => nothing,   # allows for adding arrows to line/path... call `arrow(args...)`
@@ -329,6 +332,8 @@ const _series_defaults = KW(
     :show_empty_bins => false,     # should empty bins in 2D histogram be colored as zero (otherwise they are transparent)
     :contours => false,     # add contours to 3d surface and wireframe plots
     :contour_labels => false,
+    :contour_label_positions => nothing,  # points to place the contour labels at
+    :interpolate => false,
     :subplot => :auto,     # which subplot(s) does this series belong to?
     :series_annotations => nothing,       # a list of annotations which apply to the coordinates of this series
     :primary => true,     # when true, this "counts" as a series for color selection, etc.  the main use is to allow
@@ -352,6 +357,24 @@ const _plot_defaults = KW(
     :plot_title_font_rotation => 0.0,
     :plot_title_font_color => :match,
     :plot_titlevspan => 0.05,              # vertical span of the plot title, here 5%
+    :plot_xlabel => "",
+    :plot_xlabelindex => 0,
+    :plot_xlabel_font_size => 14,
+    :plot_xlabel_font_family => :match,
+    :plot_xlabel_font_halign => :hcenter,
+    :plot_xlabel_font_valign => :vcenter,
+    :plot_xlabel_font_rotation => 0.0,
+    :plot_xlabel_font_color => :match,
+    :plot_xlabelvspan => 0.05,             # vertical span of the plot x label, here 5%
+    :plot_ylabel => "",
+    :plot_ylabelindex => 0,
+    :plot_ylabel_font_size => 14,
+    :plot_ylabel_font_family => :match,
+    :plot_ylabel_font_halign => :hcenter,
+    :plot_ylabel_font_valign => :vcenter,
+    :plot_ylabel_font_rotation => 90.0,
+    :plot_ylabel_font_color => :match,
+    :plot_ylabelhspan => 0.05,             # horizontal span of the plot y label, here 5%
     :background_color => colorant"white",   # default for all backgrounds,
     :background_color_outside => :match,            # background outside grid,
     :foreground_color => :auto,             # default for all foregrounds, and title color,
@@ -369,6 +392,7 @@ const _plot_defaults = KW(
     # the parent layout and the relative bounding box of inset subplots
     :dpi => DPI,        # dots per inch for images, etc
     :thickness_scaling => 1,
+    :scaling => NamedTuple(),
     :display_type => :auto,
     :warn_on_unsupported => true,
     :extra_plot_kwargs => Dict(),
@@ -391,6 +415,7 @@ const _subplot_defaults = KW(
     :foreground_color_subplot => :match,            # default for other fg colors... match takes plot default
     :foreground_color_title => :match,            # title color
     :color_palette => :auto,
+    :marker_palette => :auto,
     :colorbar => :legend,
     :clims => :auto,
     :colorbar_font_family => :match,
@@ -427,6 +452,7 @@ const _subplot_defaults = KW(
     :top_margin => :match,
     :right_margin => :match,
     :bottom_margin => :match,
+    :padding => nothing,
     :subplot_index => -1,
     :colorbar_title => "",
     :colorbar_title_font_size => 10,
@@ -515,13 +541,13 @@ const _suppress_warnings = Set{Symbol}(
         :series_plotindex,
         :series_callindex,
         :series_index,
+        :auto_colors,
         :legend_markershape,
         :link,
         :plot_object,
         :primary,
         :smooth,
         :relative_bbox,
-        :force_minpad,
         :x_extrema,
         :y_extrema,
         :z_extrema,
@@ -550,6 +576,8 @@ const _magic_subplot_attrs = [
     :legend_font,
     :legend_title_font,
     :plot_title_font,
+    :plot_xlabel_font,
+    :plot_ylabel_font,
     :colorbar_title_font,
     :colorbar_tick_font,
     :annotation_font,
@@ -627,7 +655,11 @@ const _initial_axis_defaults = deepcopy(_axis_defaults)
 
 # to be able to reset font sizes to initial values
 const _initial_plt_fontsizes =
-    Dict(:plot_title_font_size => _plot_defaults[:plot_title_font_size])
+    Dict(
+    :plot_title_font_size => _plot_defaults[:plot_title_font_size],
+    :plot_xlabel_font_size => _plot_defaults[:plot_xlabel_font_size],
+    :plot_ylabel_font_size => _plot_defaults[:plot_ylabel_font_size],
+)
 
 const _initial_sp_fontsizes = Dict(
     :title_font_size => _subplot_defaults[:title_font_size],
@@ -646,6 +678,7 @@ const _initial_fontsizes =
 
 const _base_supported_attrs = [
     :color_palette,
+    :marker_palette,
     :background_color,
     :background_color_subplot,
     :foreground_color,
@@ -658,6 +691,9 @@ const _base_supported_attrs = [
     :xerror,
     :yerror,
     :zerror,
+    :markevery,
+    :decimate,
+    :errorbar_capsize,
     :subplot,
     :x,
     :y,
@@ -1082,7 +1118,8 @@ end
 convert_legend_value(val::Real) = val
 convert_legend_value(val::Bool) = val ? :best : :none
 convert_legend_value(val::Nothing) = :none  # COV_EXCL_LINE
-convert_legend_value(v::Union{Tuple, NamedTuple}) = convert_legend_value.(v)
+convert_legend_value(v::Tuple) = convert_legend_value.(v)
+convert_legend_value(v::NamedTuple) = v
 convert_legend_value(v::Tuple{<:Real, <:Real}) = v
 convert_legend_value(v::Tuple{<:Real, Symbol}) = v
 convert_legend_value(v::AbstractArray) = map(convert_legend_value, v)
@@ -1134,6 +1171,10 @@ const _match_map = Dict(
     :colorbar_tick_color => :foreground_color_subplot,
     :plot_title_font_family => :font_family,
     :plot_title_font_color => :foreground_color,
+    :plot_xlabel_font_family => :font_family,
+    :plot_xlabel_font_color => :foreground_color,
+    :plot_ylabel_font_family => :font_family,
+    :plot_ylabel_font_color => :foreground_color,
     :tick_font_color => :foreground_color_text,
     :guide_font_color => :foreground_color_guide,
     :annotation_font_family => :font_family_subplot,

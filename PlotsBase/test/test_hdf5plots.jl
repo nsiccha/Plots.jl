@@ -1,5 +1,6 @@
 import HDF5
-const HDF5 = PlotsBase.get_backend_module(:HDF5)[1].HDF5
+const HDF5Ext = PlotsBase.get_backend_module(:HDF5)[1]
+const HDF5 = HDF5Ext.HDF5
 
 @testset "HDF5_Plots" begin
     fname = tempname() * ".hdf5"
@@ -46,7 +47,26 @@ end
     @test pread[1][1][:z].surf == pl[1][1][:z].surf
     pl, pread = round_trip(() -> plot(1:3; ribbon = (fill(0.1, 3), fill(0.2, 3))))
     @test pread[1][1][:fillrange] == pl[1][1][:fillrange]
+    for (size, auto) in ((:auto, (:auto, :auto)), ((800, :auto), (800, :auto)))
+        pread = round_trip(() -> plot(rand(3, 24); layout = 24, size))[2]
+        @test pread.attr[:auto_size] == auto
+        PlotsBase.prepare_output(pread)
+        @test pread[:size][2] > 400
+    end
+    @test round_trip(() -> plot(1:3))[2][:scaling] == (;)
+    @test round_trip(() -> plot(1:3; scaling = (fonts = 1.2, lines = 2)))[2][:scaling] == (fonts = 1.2, lines = 2)
     hdf5()
     @test_logs (:warn, r"does not support `display\(\)`") PlotsBase._display(plot(1:3))
     gr()
+end
+
+@testset "HDF5 does not write or read a grid layout" begin
+    hdf5()
+    fname = tempname() * ".hdf5"
+    pl = plot(rand(3, 2); layout = grid(1, 2))
+    @test_logs (:warn, r"does not yet support structs of type `.*EmptyLayout`") match_mode = :any PlotsBase.hdf5plot_write(pl, fname)
+    gr()
+    pread = @test_logs (:warn, r"Could not read field layout") match_mode = :any PlotsBase.hdf5plot_read(fname)
+    @test pread isa PlotsBase.Plot && length(pread.series_list) == 2
+    @test HDF5Ext._type_for_map(typeof(bbox(0, 0, 1, 1))) ≡ PlotsBase.BoundingBox
 end

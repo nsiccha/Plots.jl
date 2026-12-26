@@ -42,11 +42,13 @@ function _check_installed(pkg::Union{Module, AbstractString, Symbol}; warn = tru
         @maxlog_warn "backend `$name` is not compatible with `PlotsBase`."
         return
     end
-    pkg_str = string(get(_backend_packages, name, pkg))  # lowercase -> CamelCase
+    pkg = get(_backend_packages, name, pkg)  # lowercase -> CamelCase
+    pkg ≡ nothing && return pkgversion(PlotsBase)  # `plotly` needs no package
+    pkg_str = string(pkg)
     # check supported
     if warn && !haskey(_compat, pkg_str)
-        @maxlog_warn "package `$pkg_str` is not compatible with `PlotsBase`."
-        return
+        @maxlog_warn "package `$pkg_str` is not compatible with `PlotsBase`."  # COV_EXCL_LINE
+        return  # COV_EXCL_LINE
     end
     # check installed
     version = if (pkg_id = Base.identify_package(pkg_str)) ≡ nothing
@@ -54,7 +56,7 @@ function _check_installed(pkg::Union{Module, AbstractString, Symbol}; warn = tru
     else
         get(Pkg.dependencies(), pkg_id.uuid, (; version = nothing)).version
     end
-    version ≡ nothing && @maxlog_warn "`package $pkg_str` is not installed."
+    version ≡ nothing && @maxlog_warn "package `$pkg_str` is not installed."
     return version
 end
 
@@ -66,9 +68,10 @@ _series_updated(::Plot, ::Series) = nothing
 
 _before_layout_calcs(plt::Plot) = nothing
 
-title_padding(sp::Subplot) = isempty(sp[:title]) ? 0mm : sp[:title_font_size] * pt + sp[:title_gap]
+title_padding(sp::Subplot) =
+    isempty(sp[:title]) ? 0mm : sp[:title_font_size] * get_category_scaling(sp, :fonts) * pt + sp[:title_gap]
 guide_padding(axis::Axis) =
-    isempty(PlotsBase.get_guide(axis)) ? 0mm : axis[:guide_font_size] * pt
+    isempty(PlotsBase.get_guide(axis)) ? 0mm : axis[:guide_font_size] * get_category_scaling(first(axis.sps), :fonts) * pt
 
 closeall(::AbstractBackend) = nothing
 
@@ -156,6 +159,7 @@ for sym in _default_supported_syms
         $f1(::AbstractBackend, $sym) = false  # COV_EXCL_LINE
         $f1(be::AbstractBackend, $sym::AbstractVector) = all(v -> $f1(be, v), $sym)
         $f1($sym) = $f1(backend(), $sym)
+        $f2(be::AbstractBackend) = filter(v -> $f1(be, v), Commons.$(Symbol("_all_$(sym)s")))
         $f2() = $f2(backend())
     end
 end
@@ -208,6 +212,8 @@ macro extension_static(be_type, be)
             push!(PlotsBase._initialized_backends, $be_sym)
             ccall(:jl_generating_output, Cint, ()) == 1 && return
             PlotsBase.extension_init($be_type())  # runtime init, incompatible with precompilation
+            # activate the default backend as soon as its package is loaded
+            PlotsBase.backend_name() ≡ :none && PlotsBase.default_backend_name() ≡ $be_sym && PlotsBase.default_backend()
             return @debug $("Initialized $be_type in PlotsBase; run `$be()` to activate it.")
         end
     end |> esc

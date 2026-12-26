@@ -23,9 +23,9 @@
 
     # GR is used during tests and it correctly overrides `labelfunc`, but PGFPlotsX did not
     with(:pgfplotsx) do
-        @test PlotsBase.get_labels(:auto, 1:3, :log10) == ["10^{1}", "10^{2}", "10^{3}"]
-        @test PlotsBase.get_labels(:auto, 1:3, :log2) == ["2^{1}", "2^{2}", "2^{3}"]
-        @test PlotsBase.get_labels(:auto, 1:3, :ln) == ["e^{1}", "e^{2}", "e^{3}"]
+        @test PlotsBase.get_labels(:auto, 1:3, :log10) == ["\$10^{1}\$", "\$10^{2}\$", "\$10^{3}\$"]
+        @test PlotsBase.get_labels(:auto, 1:3, :log2) == ["\$2^{1}\$", "\$2^{2}\$", "\$2^{3}\$"]
+        @test PlotsBase.get_labels(:auto, 1:3, :ln) == ["\$e^{1}\$", "\$e^{2}\$", "\$e^{3}\$"]
         @test PlotsBase.get_labels(:latex, 1:3, :log10) ==
             ["\$10^{1}\$", "\$10^{2}\$", "\$10^{3}\$"]
         @test PlotsBase.get_labels(:latex, 1:3, :log2) ==
@@ -87,6 +87,70 @@ end
     @test PlotsBase.get_ticks(p3[1], p3[1][:xaxis])[2] == string.('A':'Z')
 end
 
+@testset "Number of ticks as a named tuple" begin
+    xticks_(x, ticks; kw...) = PlotsBase.get_ticks(plot(x, eachindex(x); xticks = ticks, kw...)[1], :x)
+    line(a, b; kw...) = plot([a, b], [1, 2]; xlims = (a, b), kw...)
+    positions(a, b, ticks; kw...) = first(PlotsBase.get_ticks(line(a, b; xticks = ticks, kw...)[1], :x))
+
+    for n in 0:12
+        ticks = positions(-0.3, 10.3, (exact = n,))
+        @test length(ticks) == n && all(-0.3 .≤ ticks .≤ 10.3)
+        n > 2 && @test all(≈(ticks[2] - ticks[1]), diff(ticks))
+    end
+    @test positions(0, 10, (exact = 3,)) == [0, 5, 10]
+    @test positions(0, 10, (exact = 7,)) ≈ range(0, 10, 7)
+    @test last(PlotsBase.get_ticks(line(0, 10; xticks = (exact = 7,))[1], :x))[2] == "1.67"
+
+    @test 6 ≤ length(positions(0, 10, (min = 6, max = 12))) ≤ 12
+    @test length(positions(0, 10, (min = 10,))) ≥ 10
+    @test length(positions(0, 10, (max = 3,))) ≤ 3
+    @test length(positions(0, 10, (min = 7, max = 7))) == 7
+    @test length(positions(0, 10, (ideal = 11,))) == 11
+    @test isempty(positions(0, 10, (max = 0,)))
+    for ticks in ((max = 0,), (exact = 0,), (ideal = 0,))
+        @test !PlotsBase.has_ticks(plot(1:10; xticks = ticks)[1][:xaxis])
+    end
+
+    # evenly spaced on the axis scale, with minor ticks
+    pl = line(2.3, 777; xscale = :log10, xticks = (exact = 4,), minorticks = true)
+    ticks = PlotsBase.get_ticks(pl[1], :x)
+    @test first(ticks) ≈ exp10.(range(log10(2.3), log10(777), 4))
+    @test all(2.3 .≤ first(ticks) .≤ 777)
+    @test !isempty(PlotsBase.get_minor_ticks(pl[1], pl[1][:xaxis], ticks))
+
+    # a log axis with a limit at 0
+    for ticks in ((exact = 5,), (min = 7,), (max = 3,), (max = 0,))
+        pl = plot(1:10; xscale = :log10, xlims = (0, 10), xticks = ticks)
+        @test all(0 .≤ first(PlotsBase.get_ticks(pl[1], :x)) .≤ 10)
+    end
+
+    # dates get calendar ticks where enough of them fit
+    days = Date(2020, 1, 1):Day(1):Date(2020, 12, 31)
+    @test all(endswith("-01"), last(xticks_(days, (max = 4,))))
+    for n in (3, 5, 12)
+        @test length(first(xticks_(days, (exact = n,)))) == n
+    end
+    @test all(!contains('T'), last(xticks_(days, (exact = 12,))))
+
+    @test last(xticks_('a':'z', (exact = 4,))) == ["a", "i", "r", "z"]
+    @test length(first(xticks_('a':'z', (max = 5,)))) == 5
+
+    pl = heatmap(rand(3, 3); clims = (0, 1), colorbar_ticks = (exact = 3,))
+    @test first(PlotsBase.get_colorbar_ticks(pl[1])) == [0, 0.5, 1]
+    pl = plot(1:10)
+    PlotsBase.yticks!(pl, (exact = 4,))
+    @test length(first(PlotsBase.get_ticks(pl[1], :y))) == 4
+
+    for ticks in ((min = 5, max = 4), (min = 3, ideal = 2), (exact = 3, min = 2), (foo = 1,), (min = -1,), (min = 2.5,))
+        err = try
+            xticks_(1:10, ticks)
+        catch e
+            e
+        end
+        @test err isa ArgumentError && startswith(err.msg, "`ticks = ")
+    end
+end
+
 @testset "Integer number of ticks" begin
     # github.com/JuliaPlots/Plots.jl/issues/5738: `ticks = n` requests `n` ticks, which
     # `optimize_ticks` honors with a span wider than the data - the limits must be expanded
@@ -110,6 +174,28 @@ end
         @test length(ticks) == n
         @test all(amin .≤ ticks .≤ amax)
     end
+
+    # round ticks within the limits are preferred to wider limits (#4632)
+    for n in 2:6
+        pl = plot(sin, 0, 10; xticks = n)
+        @test PlotsBase.xlims(pl) == PlotsBase.xlims(plot(sin, 0, 10))
+        @test length(first(PlotsBase.get_ticks(pl[1], :x))) == n
+    end
+    # asking whether such ticks exist does not warn
+    @test_logs foreach(n -> PlotsBase.Ticks.optimize_int_ticks(-3.33, 3.33, n), 2:10)
+
+    # limits which are not expanded keep the ticks within them, fewer if `n` do not fit
+    inside(t, (lo, hi)) = !isempty(t) && all(lo .≤ t .≤ hi)
+    for n in 2:8, lims in ((-3, 3), (0.1, 0.9), (0, :auto))
+        pl = plot(sin, -π, π; xticks = n, xlims = lims)
+        ticks, labels = PlotsBase.get_ticks(pl[1], :x)
+        @test inside(ticks, PlotsBase.xlims(pl)) && length(labels) == length(ticks) ≤ n
+    end
+    @test first(PlotsBase.get_ticks(plot(sin, 0, 10; xticks = 4, xlims = (0, 10))[1], :x)) == [0, 3, 6, 9]
+    pl = heatmap(reshape(range(-3, 3, 9), 3, 3); colorbar_ticks = 5)
+    @test inside(first(PlotsBase.get_colorbar_ticks(pl[1])), PlotsBase.get_clims(pl[1]))
+    pl = plot(range(0, 2π, 50), range(-3, 3, 50); proj = :polar, yticks = 5)
+    @test inside(first(PlotsBase.get_ticks(pl[1], :y)), PlotsBase.ylims(pl))
 
     # user limits win over the tick count, `limits_modifiers = :none` does not
     pl = plot(sin, -π, π; xticks = 5, xlims = (-3, 3))
@@ -278,6 +364,45 @@ end
     end
 end
 
+@testset "an auto axis fits the data inside the limits of the other (#4002)" begin
+    lims(pl, letter) = PlotsBase.axis_limits(pl[1], letter)
+    f(x) = x^2
+    xs = 0:0.1:10
+    @test lims(plot(xs, f; xlims = (0, 2)), :y)[2] < 5
+    @test lims(plot(xs, f; xlims = (:auto, 2)), :y)[2] < 5
+    @test 20 < lims(plot(xs, f; xlims = (5, :auto)), :y)[1]
+    @test lims(plot(f.(xs), xs; ylims = (0, 2)), :x)[2] < 5
+    pl = plot(xs, f)
+    xlims!(pl, (0, 2))
+    @test lims(pl, :y)[2] < 5
+    @test lims(scatter(1:10, (1:10) .^ 2; xlims = (2, 4)), :y)[1] > 3
+    # a segment crossing the window counts up to the window edges
+    @test lims(plot([0, 10], [0, 100]; xlims = (2, 4)), :y)[2] < 45
+    @test lims(plot(xs, f; xlims = (0, 2), ylims = (0, 1)), :y) == (0, 1)
+    @test lims(plot(xs, f), :y)[2] > 100
+end
+
+@testset "steps fit the data inside the limits of the other axis as drawn" begin
+    y = [3, 5, 2, 8, 6, 9, 4, 7, 1, 5]
+    backends = filter(in((:gr, :pythonplot, :pgfplotsx)), values(TEST_BACKENDS))
+    for backend in backends,
+            (seriestype, lims) in ((:steppre, (2, 5)), (:stepmid, (2, 5)), (:steppost, (3, 5)))
+
+        with(backend) do
+            widened = PlotsBase.Axes.scale_lims(lims..., PlotsBase.Axes.default_widen_factor[])
+            pl = plot(1:10, y; seriestype, xlims = (1.5, 2.5))
+            @test all(PlotsBase.ylims(pl) .≈ widened)
+        end
+    end
+    # fitting `x`, the steps still go along `x`
+    for backend in backends
+        with(backend) do
+            pl = plot(y, 1:10; seriestype = :steppre, ylims = (1.5, 2.5))
+            @test all(PlotsBase.xlims(pl) .≈ PlotsBase.Axes.scale_lims(3, 5, PlotsBase.Axes.default_widen_factor[]))
+        end
+    end
+end
+
 @testset "3D Axis" begin
     ql = quiver([1, 2], [2, 1], [3, 4], quiver = ([1, -1], [0, 0], [1, -0.5]), arrow = true)
     @test ql[1][:projection] == "3d"
@@ -391,6 +516,28 @@ end
         @test vp(pl[1])[2] < vp(twinned(twinx)[1])[2]
         @test GRExt.gr_right_axes_width(pl[1]) > 0
         @test GRExt.gr_right_axes_width(scatter(1:3; zcolor = 1:3)[1]) == 0
+    end
+end
+
+@testset "xlims and ylims report the limits drawn with an aspect ratio (#3479)" begin
+    for backend in (:gr, :pythonplot)
+        backend ≡ :pythonplot && !haskey(TEST_BACKENDS, :PythonPlot) && continue
+        with(backend) do
+            pl = scatter([-1, -1, 1, 1], [-1, 1, -1, 1]; aspect_ratio = 1)
+            xl, yl = xlims(pl), ylims(pl)
+            @test xl[2] > 1.5 && yl == (-1.06, 1.06)
+            show(devnull, MIME("image/png"), pl)
+            backend ≡ :gr ? (@test xlims(pl) == xl) : (@test all(isapprox.(xlims(pl), xl; rtol = 0.01)))
+            @test ylims(pl) == yl
+            # a tall plot widens y
+            pl = scatter([-1, -1, 1, 1], [-1, 1, -1, 1]; aspect_ratio = 1, size = (300, 600))
+            @test xlims(pl) == (-1.06, 1.06) && ylims(pl)[2] > 1.5
+            # explicit limits are kept
+            pl = scatter([-1, -1, 1, 1], [-1, 1, -1, 1]; aspect_ratio = 1, xlims = (-2, 2))
+            @test xlims(pl) == (-2, 2)
+            # without an aspect ratio nothing is laid out
+            @test xlims(scatter([-1, 1], [-1, 1]; aspect_ratio = :none)) == (-1.06, 1.06)
+        end
     end
 end
 
@@ -541,6 +688,16 @@ end
     # github.com/JuliaPlots/Plots.jl/issues/4475
     pl = plot(100:100:300, hcat([1, 2, 4], [-1, -2, -4]); yformatter = :none)
     @test pl[1][:yaxis][:formatter] ≡ :none
+    # each tick keeps its place with an empty label, and no room is left for the labels
+    pl = plot(["a", "b"], 1:2; formatter = :none)
+    for letter in (:x, :y)
+        ticks, labels = PlotsBase.get_ticks(pl[1], letter)
+        @test !isempty(ticks) && labels == fill("", length(ticks))
+        axis = pl[1][PlotsBase.Commons.get_attr_symbol(letter, :axis)]
+        @test PlotsBase.tick_padding(pl[1], axis) == 0PlotsBase.mm
+    end
+    ticks, labels = PlotsBase.get_colorbar_ticks(heatmap([1 2; 3 4]; colorbar_formatter = :none)[1])
+    @test !isempty(ticks) && labels == fill("", length(ticks))
 end
 
 @testset "formatters" begin
@@ -693,7 +850,7 @@ end
 
     @test yguide(plot(1:3, ylabel = "hello")) == "hello"
     @test yguide(plot(1:3, ylabel = L"hello")) == L"hello"
-    @test yguide(plot(1:3, ylabel = :hello)) == :hello
+    @test yguide(plot(1:3, ylabel = :hello)) == "hello"
 
     @test yguide(plot(1:3, yunit = 1)) == "1"
     @test yguide(plot(1:3, yunit = 1, ylabel = :hello)) == "hello (1)"
@@ -753,6 +910,34 @@ end
     end
 end
 
+@testset "SI prefixes as tick labels (#2717)" begin
+    @test PlotsBase.si_label.([0, 5.0e-4, 1.5e-3, 0.1 + 0.2, 2.5e6, -4.0e-9]) == ["0", "500µ", "1.5m", "300m", "2.5M", "-4n"]
+    @test PlotsBase.si_label.([999.99999999, -999.99999999, 999999.999999, 999.9999, 1000.0, 0.99999999999, 9.9999999999e-4]) ==
+        ["1k", "-1k", "1M", "999.9999", "1k", "1", "1m"]
+    pl = plot(1:3, [1.0e-6, 1.0e-3, 1]; yscale = :log10, yformatter = :si)
+    @test PlotsBase.get_ticks(pl[1], :y)[2] == ["1µ", "10µ", "100µ", "1m", "10m", "100m", "1"]
+    @test all(endswith("µ"), PlotsBase.get_colorbar_ticks(heatmap(1.0e-6 .* [1 2; 3 4]; colorbar_formatter = :si)[1])[2])
+    @test_throws "Unknown formatter" PlotsBase.get_ticks(plot(1:3; formatter = :bogus)[1], :y)
+end
+
+@testset "offset and factor taken out of tick labels (#2341, #5201)" begin
+    pl = plot(10 .+ 1.0e-13 .* (1:10); yformatter = :offset, ylabel = "v")
+    @test PlotsBase.get_ticks(pl[1], :y)[2] == ["0.2", "0.4", "0.6", "0.8", "1.0"]
+    @test PlotsBase.get_guide(pl[1][:yaxis]) == "v (×1e-12 +10)"
+    pl = plot(1.0e-8 .* (1:10); yformatter = :offset)
+    @test all(l -> length(l) ≤ 3, PlotsBase.get_ticks(pl[1], :y)[2])
+    @test PlotsBase.get_guide(pl[1][:yaxis]) == "×1e-7"
+    pl = plot(1:10; yformatter = :offset, ylabel = "v")
+    @test PlotsBase.get_ticks(pl[1], :y) == PlotsBase.get_ticks(plot(1:10)[1], :y)
+    @test PlotsBase.get_guide(pl[1][:yaxis]) == "v"
+    pl = plot(1:3, [1.0e-6, 1.0e-3, 1]; yscale = :log10, yformatter = :offset)
+    @test PlotsBase.get_guide(pl[1][:yaxis]) == ""
+    pl = plot(300 .+ (0:9) .% 3 .* Base.eps(300.0); yformatter = :offset)  # rounding noise (#3100)
+    @test allunique(PlotsBase.get_ticks(pl[1], :y)[2])
+    hm = heatmap(1.0e-8 .* [1 2; 3 4]; colorbar_formatter = :offset)
+    @test PlotsBase.get_colorbar_ticks(hm[1]) == PlotsBase.get_colorbar_ticks(heatmap(1.0e-8 .* [1 2; 3 4])[1])
+end
+
 @testset "PythonPlot tick labels follow xrotation and yrotation (#2992, #3185)" begin
     haskey(TEST_BACKENDS, :PythonPlot) && with(:pythonplot) do
         pl = plot(1:3; xrotation = 90, yrotation = 45)
@@ -761,6 +946,13 @@ end
         @test all(==(90), angles(pl[1].o.get_xticklabels()))
         @test all(==(45), angles(pl[1].o.get_yticklabels()))
     end
+end
+
+@testset "categories of a later series are evenly spaced" begin
+    pl = bar(["a", "b"], [1, 2])
+    bar!(pl, ["c"], [3])
+    bar!(pl, ["d", "a"], [1, 2])
+    @test pl[1][:xaxis][:continuous_values] == [0.5, 1.5, 2.5, 3.5]
 end
 
 @testset "discrete_values" begin
@@ -816,6 +1008,16 @@ end
     @test sp[1][:z].surf == [0.5 1.5; 1.5 2.5] && sp[:zaxis][:discrete_values] == ["a", "b", "c"]
 end
 
+@testset "a range given to an axis argument sets the ticks and the limits (#2687)" begin
+    pl = plot(rand(10) .* 30 .+ 30; xaxis = 30:5:60, yaxis = ((20, 70), 30:5:60))
+    @test xlims(pl) == (30, 60) && pl[1][:xaxis][:ticks] == 30:5:60
+    @test ylims(pl) == (20, 70) && pl[1][:yaxis][:ticks] == 30:5:60
+    pl = plot(rand(10) .* 30 .+ 30; xticks = 30:5:60, xlims = (20, 70), axis = 30:5:60)
+    @test xlims(pl) == (20, 70) && ylims(pl) == (30, 60)
+    @test PlotsBase.get_ticks(pl[1], pl[1][:xaxis])[1] == collect(30:5:60)
+    @test PlotsBase.axis_limits(plot(1:10; xticks = 2:2:8)[1], :x)[1] < 2
+end
+
 @testset "ticks given as categories go at their positions (#3548)" begin
     s = string.(2000:2010)
     ticks(t) = (pl = plot(s, 1:11; xticks = t); PlotsBase.prepare_output(pl); PlotsBase.get_ticks(pl[1], pl[1][:xaxis]))
@@ -839,4 +1041,27 @@ end
     @test [PlotsBase.axis_limits(sp, :x) for sp in pl.subplots] == [(1, 10), (1, 10)]
     @test !lf(plot(1:10; xlims = (5, -Inf)), :x)[2]
     @test !lf(plot(1:10; xlims = (:auto, 5)), :x)[2]
+end
+
+@testset "polar plots of categories put the angles on the ticks" begin
+    pl = plot(["a", "b", "c"], [1, 2, 3]; proj = :polar)
+    ticks = PlotsBase.get_ticks(pl[1], :x)
+    @test ticks[1] ≈ collect(0:(π / 4):(7π / 4)) && ticks[2] == string.(0:45:315, "°")
+end
+
+@testset "the angle ticks of a polar plot are in degrees, once around the turn" begin
+    function angles(; kw...)
+        θ, labels = PlotsBase.get_ticks(plot(1:3; proj = :polar, kw...)[1], :x)
+        return round.(Int, rad2deg.(θ)), labels
+    end
+    degrees(v) = (collect(v), string.(v, "°"))
+    @test angles() == degrees(0:45:315)
+    @test angles(xticks = 6) == angles(xticks = (exact = 6,)) == angles(xticks = (ideal = 6,)) == degrees(0:60:300)
+    @test angles(xticks = (exact = 12,)) == degrees(0:30:330)
+    @test last(angles(xticks = (exact = 7,)))[2] == "51.43°"
+    @test angles(xticks = range(0, 2π, 7)) == degrees(0:60:300)
+    @test angles(xticks = ([0, π, 2π], ["a", "b", "c"])) == ([0, 180], ["a", "b"])
+    @test angles(xticks = [0, π], xformatter = x -> "$(round(x; digits = 1)) rad") == ([0, 180], ["0.0 rad", "3.1 rad"])
+    @test angles(xformatter = :none) == (collect(0:45:315), fill("", 8))
+    @test angles(xticks = :none) == ([], [])
 end

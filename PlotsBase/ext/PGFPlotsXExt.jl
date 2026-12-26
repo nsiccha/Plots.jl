@@ -145,6 +145,18 @@ const _pgfplotsx_attrs = PlotsBase.merge_with_base_supported(
         :plot_title_font_rotation,
         :plot_title_font_size,
         :plot_titlevspan,
+        :plot_xlabel,
+        :plot_xlabel_font_color,
+        :plot_xlabel_font_family,
+        :plot_xlabel_font_rotation,
+        :plot_xlabel_font_size,
+        :plot_xlabelvspan,
+        :plot_ylabel,
+        :plot_ylabel_font_color,
+        :plot_ylabel_font_family,
+        :plot_ylabel_font_rotation,
+        :plot_ylabel_font_size,
+        :plot_ylabelhspan,
         :aspect_ratio,
         :normalize,
         :weights,
@@ -154,8 +166,10 @@ const _pgfplotsx_attrs = PlotsBase.merge_with_base_supported(
         :framestyle,
         :tick_direction,
         :thickness_scaling,
+        :scaling,
         :camera,
         :contour_labels,
+        :interpolate,
         :connections,
         :thickness_scaling,
         :axis,
@@ -323,8 +337,8 @@ end
 
 curly(obj) = "{$(string(obj))}"
 
-# anything other than `Function`, `:plain` or `:latex` should map to `:latex` formatter instead
-latex_formatter(formatter::Symbol) = formatter in (:plain, :latex) ? formatter : :latex
+# anything other than `Function`, `:plain`, `:latex`, `:si`, `:offset` or `:none` should map to `:latex` formatter instead
+latex_formatter(formatter::Symbol) = formatter in (:plain, :latex, :si, :offset, :none) ? formatter : :latex
 latex_formatter(formatter::Function) = formatter
 
 # values outside of the domain of a scale (`log` of a non-positive number) are handed over as
@@ -376,8 +390,20 @@ function pgfx_colorbar_limits(sp)
     return cmin == cmax ? (cmin - 0.5, cmax + 0.5) : (cmin, cmax)
 end
 
+# `colorbar sampled` draws equal cells, hence a number of cells which puts every level on a cell edge,
+# or the closest bar of at most 400 cells
+function pgfx_colorbar_samples(levels, cmin, cmax)
+    fracs = [(l - cmin) / (cmax - cmin) for l in levels if cmin < l < cmax]
+    cells = something(findfirst(n -> all(f -> abs(f * n - round(f * n)) < 1.0e-6, fracs), 1:400), 400)
+    return cells + 1
+end
+
 PlotsBase.labelfunc(scale::Symbol, backend::PGFPlotsXBackend) =
+if scale in _log_scales
+    x -> "\$$(PlotsBase.labelfunc_tex(scale)(x))\$"  # a power needs math mode
+else
     PlotsBase.labelfunc_tex(scale)
+end
 
 pgfx_halign(k) = (left = "left", hcenter = "center", center = "center", right = "right")[k]
 
@@ -412,15 +438,21 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
             bb2 = bbox(sp)
             dx, dy = bb2.x0
             sp_w, sp_h = width(bb2), height(bb2)
-            if sp[:subplot_index] == plt[:plot_titleindex]
-                x = dx + sp_w / 2 - 10mm  # FIXME: get rid of magic constant
-                y = dy + sp_h / 2
+            if PlotsBase.is_plot_text(sp)
+                is_title = sp.attr[:plot_text] ≡ :title
+                is_ylabel = sp.attr[:plot_text] ≡ :ylabel
+                # the tick labels reach into the column of the y label, so put its top on the left edge
+                x = is_ylabel ? dx : dx + sp_w / 2 - 10mm  # FIXME: get rid of magic constant
+                is_own_title = sp[:subplot_index] == plt[:plot_titleindex]
+                # y is negative below the top of the page, the plot title sits above it
+                y = (is_own_title ? 1 : -1) * (dy + sp_h / 2)
+                text_font = is_own_title ? plottitlefont(plt) : titlefont(sp)
                 pgfx_add_annotation!(
                     the_plot,
                     (x, y),
-                    PlotText(plt[:plot_title], plottitlefont(plt)),
-                    pgfx_thickness_scaling(plt);
-                    options = Options("anchor" => "center"),
+                    PlotText(is_own_title ? plt[:plot_title] : sp[:title], text_font),
+                    pgfx_scaling(plt, :fonts);
+                    options = Options("anchor" => is_ylabel ? "north" : "center"),
                     cs = "",
                 )
                 continue
@@ -432,6 +464,15 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
             bpad = bottompad(sp) + sp[:bottom_margin]
             dx += lpad
             dy += tpad
+            axis_w, axis_h = sp_w - (rpad + lpad), sp_h - (tpad + bpad)
+            PlotsBase.isdatainset(sp) && ((dx, dy, axis_w, axis_h) = pgfx_data_inset_box(sp))
+            if ispolar(sp) && sp_w > 0mm && sp_h > 0mm
+                # a circle in the middle of the plot area
+                side = min(axis_w, axis_h)
+                dx += (axis_w - side) / 2
+                dy += (axis_h - side) / 2
+                axis_w = axis_h = side
+            end
             title_cstr = plot_color(sp[:title_font_color])
             bgc_inside = plot_color(sp[:background_color_inside])
             update_clims(sp)
@@ -444,7 +485,7 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
                 "title" => sp[:title],
                 "title style" => Options(
                     pgfx_get_title_pos(sp[:titlelocation])...,
-                    "font" => pgfx_font(sp[:title_font_size], pgfx_thickness_scaling(sp)),
+                    "font" => pgfx_font(sp[:title_font_size], pgfx_scaling(sp, :fonts)),
                     "color" => title_cstr,
                     "draw opacity" => alpha(title_cstr),
                     "rotate" => sp[:title_font_rotation],
@@ -458,10 +499,12 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
                 "xshift" => string(dx),
                 "yshift" => string(-dy),
             )
-            sp_w > 0mm && push!(axis_opt, "width" => string(sp_w - (rpad + lpad)))
-            sp_h > 0mm && push!(axis_opt, "height" => string(sp_h - (tpad + bpad)))
+            sp_w > 0mm && push!(axis_opt, "width" => string(axis_w))
+            sp_h > 0mm && push!(axis_opt, "height" => string(axis_h))
             # an axis with nothing around it fills the size, where pgfplots refuses to estimate room for labels in a small one
-            pgfx_bare_axis(sp) && push!(axis_opt, "scale only axis" => nothing)
+            # as must one with an inset in data coordinates, its twins and the inset itself, for them to line up
+            exact = PlotsBase.isdatainset(sp) || any(s -> PlotsBase.isdatainset(s) && s.parent ∈ PlotsBase.twins(sp), plt.inset_subplots)
+            (exact || pgfx_bare_axis(sp)) && push!(axis_opt, "scale only axis" => nothing)
             if (order = sp[:legend_order]) ≡ :reversed
                 push!(axis_opt, "reverse legend" => nothing)
             elseif order isa AVec
@@ -482,11 +525,12 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
                 if hascolorbar(series)
                     cg = get_colorgradient(series)
                     cm = pgfx_colormap(cg)
-                    PGFPlotsX.push_preamble!(
-                        pgfx_plot.the_plot,
-                        "\\pgfplotsset{\ncolormap={plots$(sp.attr[:subplot_index])}{$cm},\n}",
+                    # defined by the axis, so that the file needs no preamble of its own plot
+                    push!(
+                        axis_opt,
+                        "colormap" => "{plots$(sp.attr[:subplot_index])}{$cm}",
+                        "colormap name" => "plots$(sp.attr[:subplot_index])",
                     )
-                    push!(axis_opt, "colormap name" => "plots$(sp.attr[:subplot_index])")
                     if cg isa PlotUtils.CategoricalColorGradient
                         push!(
                             axis_opt,
@@ -525,9 +569,11 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
                             sp[:colorbar_ticks] ∉ (:auto, :native, true) ||
                             sp[:colorbar_formatter] ≢ :auto
                     )
+                    # without the common factor pgfplots would add to the labels it no longer writes
                     push!(
                         colorbar_style,
                         "$(letter)ticklabels" => curly(join(cbar_labels, ',')),
+                        "scaled $(letter) ticks" => false,
                     )
                 end
 
@@ -558,10 +604,13 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
 
                 # tick marks
                 tick_color, tick_width = colorbar_tick_line(sp)
+                if tick_width ≡ :auto && get_category_scaling(sp, :lines) != 1
+                    push!(colorbar_style, "$(letter)tick style" => pgfx_width(sp, tick_width, 0.2))
+                end
                 tick_width ≡ :auto || push!(
                     colorbar_style,
                     "$(letter)tick style" => pgfx_linestyle(
-                        pgfx_thickness_scaling(sp) * tick_width,
+                        pgfx_scaling(sp, :lines) * tick_width,
                         tick_color,
                         1,
                     ),
@@ -579,14 +628,30 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
 
                 # border around the bar
                 border_color, border_width = colorbar_border(sp)
+                if border_width ≡ :auto && get_category_scaling(sp, :lines) != 1
+                    push!(colorbar_style, "axis line style" => pgfx_width(sp, border_width, 0.4))  # `thin`
+                end
                 border_width ≡ :auto || push!(
                     colorbar_style,
                     "axis line style" => pgfx_linestyle(
-                        pgfx_thickness_scaling(sp) * border_width,
+                        pgfx_scaling(sp, :lines) * border_width,
                         border_color,
                         1,
                     ),
                 )
+
+                if (i = findfirst(hascolorbar, series_list(sp))) ≢ nothing &&
+                        (cg = get_colorgradient(series_list(sp)[i])) isa PlotUtils.CategoricalColorGradient
+                    push!(colorbar_style, "samples" => pgfx_colorbar_samples(cg.values, 0, 1))
+                end
+
+                # a bar of flat bands at the filled levels, as the smooth bar is mis-rendered by some viewers
+                if (i = findfirst(s -> hascolorbar(s) && isfilledcontour(s), series_list(sp))) ≢ nothing
+                    series = series_list(sp)[i]
+                    levels = DataSeries.contour_levels(series, get_clims(sp, series))
+                    push!(colorbar_style, "samples" => pgfx_colorbar_samples(levels, pgfx_colorbar_limits(sp)...))
+                    push!(axis_opt, "colorbar sampled" => nothing)
+                end
 
                 push!(
                     axis_opt,
@@ -620,7 +685,7 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
             if sp[:legend_title] ≢ nothing
                 legtfont = legendtitlefont(sp)
                 leg_opt = Options(
-                    "font" => pgfx_font(legtfont.pointsize, pgfx_thickness_scaling(sp)),
+                    "font" => pgfx_font(legtfont.pointsize, pgfx_scaling(sp, :fonts)),
                     "text" => legtfont.color,
                 )
                 push!(
@@ -684,11 +749,12 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
                     pos = RecipesPipeline.is3d(sp) && series[:z] isa AVec ? (xi, yi, _cycle(series[:z], i)) : (xi, yi)
                     # a node at a NaN coordinate fails the LaTeX run
                     all(isfinite, pos) || continue
+                    ispolar(sp) && (pos = (rad2deg(pos[1]), pos[2]))
                     pgfx_add_annotation!(
                         axis,
                         pos,
                         PlotText(str, fnt),
-                        pgfx_thickness_scaling(series),
+                        pgfx_scaling(series, :fonts),
                     )
                 end
             end  # for series
@@ -696,11 +762,14 @@ function (pgfx_plot::PGFPlotsXPlot)(plt::Plot{PGFPlotsXBackend})
             for ann in sp[:annotations]
                 # [1:end-1] -> coordinates, [end] is string
                 loc_val = locate_annotation(sp, ann...)
+                pos = loc_val[1:(end - 1)]
+                # a polar axis takes degrees, a position given relative to the limits is left as it is
+                ispolar(sp) && length(ann) == 3 && (pos = (rad2deg(pos[1]), pos[2]))
                 pgfx_add_annotation!(
                     axis,
-                    loc_val[1:(end - 1)],
+                    pos,
                     loc_val[end],
-                    pgfx_thickness_scaling(sp),
+                    pgfx_scaling(sp, :fonts),
                 )
             end
             # Some series types set axis options while rendering their data.
@@ -728,6 +797,11 @@ end
 function pgfx_add_series!(::Val{:path}, axis, series_opt, series, series_func, opt)
     # treat segments
     segments = collect(series_segments(series, series[:seriestype]; check = true))
+    # markers and arrows are drawn with each segment, so those stay as they are
+    if opt[:markershape] ≡ :none && !(opt[:arrow] isa Arrow)
+        filled = opt[:fillrange] ≢ nothing
+        segments = DataSeries.join_segments(series, segments, get_clims(series[:subplot]); filled)
+    end
     for (k, segment) in enumerate(segments)
         i, rng = segment.attr_index, segment.range
         segment_opt = pgfx_linestyle(opt, i)
@@ -743,6 +817,11 @@ function pgfx_add_series!(::Val{:path}, axis, series_opt, series, series_func, o
                 )
             end
             segment_opt = merge(segment_opt, pgfx_marker(opt, i))
+        elseif (lms = get(opt, :legend_markershape, :none)) ≢ :none
+            # its markers are a series of their own, as for steps or `markevery`, so the legend takes them here
+            mopt = copy(opt)
+            mopt[:markershape] = lms
+            push!(segment_opt, "legend image post style" => pgfx_marker(mopt, i))
         end
         # add fillrange
         if (sf = opt[:fillrange]) ≢ nothing && !isfilledcontour(series)
@@ -833,28 +912,58 @@ function pgfx_add_series!(::Val{:scatter3d}, axis, series_opt, args...)
     return pgfx_add_series!(Val(:path), axis, series_opt, args...)
 end
 
+# the mesh which the points of a surface of vectors form: the length of its lines and the order to write them in
+function pgfx_mesh_lines(x, y)
+    n = length(x)
+    n < 2 && return 1, Colon()
+    ny = length(unique(y))
+    grid = length(unique(x)) * ny == n && allunique(zip(x, y))
+    monotonic(v) = issorted(v) || issorted(v; rev = true)
+    # listed line by line, one coordinate starts over with each line, as it does on a grid, sheared or not
+    for (v, w) in ((y, x), (x, y)), k in 2:(n ÷ 2)
+        n % k == 0 || continue
+        line = view(v, firstindex(v):(firstindex(v) + k - 1))
+        !all(isequal(first(line)), line) && all(isequal.(v, repeat(line, n ÷ k))) || continue
+        # a grid whose lines jump back and forth would fold, so it gets sorted
+        grid && !(monotonic(line) && monotonic(w)) || return k, Colon()
+    end
+    grid && return ny, sortperm(collect(zip(x, y)))
+    throw(
+        ArgumentError(
+            "PGFPlotsX draws a `surface` of vectors only when their points form a grid, listed line by line. GR and PythonPlot also take scattered points",
+        ),
+    )
+end
+
 function pgfx_add_series!(::Val{:surface}, axis, series_opt, series, series_func, opt)
+    x, y, z = pgfx_series_arguments(series, opt)
+    rows, cols = if opt[:z] isa AVec
+        cols, order = pgfx_mesh_lines(x, y)
+        x, y, z = x[order], y[order], z[order]
+        length(z) ÷ cols, cols
+    else
+        size(opt[:z], 2), size(opt[:z], 1)
+    end
     push!(
         series_opt,
         "surf" => nothing,
-        # unique if its all vectors
-        "mesh/rows" => opt[:z] isa AVec ? length(unique(opt[:x])) : size(opt[:z], 2),
-        "mesh/cols" => opt[:z] isa AVec ? length(unique(opt[:y])) : size(opt[:z], 1),
+        "mesh/rows" => rows,
+        "mesh/cols" => cols,
         "z buffer" => "sort",
         "opacity" => something(get_fillalpha(series), 1.0),
         "unbounded coords" => "jump",  # a NaN dropped from the mesh breaks it
     )
-    if (sf = pgfx_colorbar_scale_func(series[:subplot])) ≢ identity
+    table = if (sf = pgfx_colorbar_scale_func(series[:subplot])) ≢ identity
         # `surf` colors by the z coordinate, which has to be replaced by scaled meta data
-        x, y, z = pgfx_series_arguments(series, opt)
         push!(series_opt, "point meta" => "\\thisrow{meta}")
-        table = Table(["x" => x, "y" => y, "z" => z, "meta" => map(sf, z)])
-        push!(axis, series_func(series_opt, table))
-        return pgfx_add_legend!(axis, series, opt)
+        Table(["x" => x, "y" => y, "z" => z, "meta" => map(sf, z)])
+    else
+        # on a log z axis pgfplots colors by the log of z, where the color limits are of z itself
+        series[:subplot][:zaxis][:scale] ∈ _log_scales && push!(series_opt, "point meta" => "rawz")
+        Table(x, y, z)
     end
-    # on a log z axis pgfplots colors by the log of z, where the color limits are of z itself
-    series[:subplot][:zaxis][:scale] ∈ _log_scales && push!(series_opt, "point meta" => "rawz")
-    return pgfx_add_series!(axis, series_opt, series, series_func, opt)
+    push!(axis, series_func(series_opt, table))
+    return pgfx_add_legend!(axis, series, opt)
 end
 
 function pgfx_add_series!(::Val{:wireframe}, axis, series_opt, series, series_func, opt)
@@ -879,15 +988,34 @@ function pgfx_add_series!(::Val{:heatmap}, axis, series_opt, series, series_func
         f, invf, _ = scale_inverse_scale_func(series[:subplot][get_attr_symbol(letter, :axis)][:scale])
         invf.((f.(v[1:(end - 1)]) .+ f.(v[2:end])) ./ 2)
     end
+    z = opt[:z]
+    # a mesh through the centers and the outer edges, shaded linearly between its points
+    interpolate = series[:interpolate] && !ispolar(series) && opt[:x] isa AVec
+    scale(letter) = series[:subplot][get_attr_symbol(letter, :axis)][:scale]
+    function uneven(letter)
+        v = opt[letter]
+        f, = scale_inverse_scale_func(scale(letter))
+        return v isa AVec && !PlotsBase.is_uniformly_spaced(f.(v); tol = 1.0e-4)
+    end
+    # `matrix plot*` draws cells of one size and needs two rows and columns, a mesh through the edges takes any
+    mesh = !interpolate && (1 in size(z) || uneven(:x) || uneven(:y))
+    if interpolate
+        x, y, z = PlotsBase.heatmap_interpolation_grid(opt[:x], scale(:x), opt[:y], scale(:y), Array(z))
+    elseif mesh
+        x, y = PlotsBase.heatmap_edges(opt[:x], scale(:x), opt[:y], scale(:y), size(z), ispolar(series))
+        z = Array(z)[[axes(z, 1); end], [axes(z, 2); end]]
+    end
     push!(
         series_opt,
-        "matrix plot*" => nothing,
+        (interpolate || mesh ? "surf" : "matrix plot*") => nothing,
         "mesh/rows" => length(x),
         "mesh/cols" => length(y),
         "point meta" => "\\thisrow{meta}",
-        "opacity" => something(get_fillalpha(series), 1.0),
+        "opacity" => something(PlotsBase.uniform_fillalpha(series), 1.0),
     )
-    args = surface_to_vecs(x, y, opt[:z])
+    interpolate && push!(series_opt, "shader" => "interp")
+    mesh && push!(series_opt, "shader" => "flat corner")
+    args = surface_to_vecs(x, y, z)
     sf = pgfx_colorbar_scale_func(series[:subplot])
     meta = map(r -> any(!isfinite, r) ? NaN : sf(r[3]), zip(args...))
     for arg in args
@@ -920,12 +1048,13 @@ function pgfx_add_series!(::Val{:mesh3d}, axis, series_opt, series, series_func,
             ArgumentError |>
             throw
     end
-    fill = if opt[:fill_z] ≡ nothing
-        ("patch table" => join(ptable .* "\\\\", "\n        "), "fill" => opt[:fillcolor])
+    flat = PlotsBase.mesh3d_flat_series(series, cns)
+    fill = if opt[:fill_z] ≡ nothing && !(opt[:fillcolor] isa Union{AVec, ColorPalette})
+        ("patch table" => join(ptable .* "\\\\", "\n        "), "fill" => single_color(opt[:fillcolor]))
     else
         # a color for each face, after a header, as pgfplots takes a first row that isn't numeric for one
         rows = map(ptable, face) do t, m
-            c = single_color(get_fillcolor(series, m))
+            c = single_color(get_fillcolor(flat, m))
             "$t rgb=$(red(c)),$(green(c)),$(blue(c))"
         end
         (
@@ -934,12 +1063,14 @@ function pgfx_add_series!(::Val{:mesh3d}, axis, series_opt, series, series_func,
             "mesh/color input" => "explicit",
         )
     end
+    lc = single_color(get_linecolor(series))
     push!(
         series_opt,
+        "color" => lc,
         "patch" => nothing,
         "table/row sep" => "\\\\",
         fill...,
-        "faceted color" => opt[:linecolor],
+        "faceted color" => lc,
         "opacity" => something(get_fillalpha(series), 1.0),
         "draw opacity" => something(get_linealpha(series), 1.0),
     )
@@ -962,16 +1093,18 @@ function pgfx_add_series!(::Val{:filledcontour}, axis, series_opt, series, serie
         "patch type" => "bilinear",
         "shader" => "flat",
     )
-    if (levels = opt[:levels]) isa Number
-        push!(series_opt["contour filled"], "number" => levels)
-    elseif levels isa AVec
-        push!(series_opt["contour filled"], "levels" => levels)
-    end
-    return pgfx_add_series!(axis, series_opt, series, series_func, opt)
+    # a number of levels spreads them over `clims`, as on GR, pgfplots fails coloring levels beyond them
+    push!(series_opt["contour filled"], "levels" => collect(DataSeries.contour_levels(series, get_clims(series[:subplot], series))))
+    opt[:x] isa AVec && return pgfx_add_series!(axis, series_opt, series, series_func, opt)
+    # a table of points on a grid needs its size when `x` and `y` are matrices
+    nrows, ncols = size(opt[:z].surf)
+    push!(series_opt, "mesh/rows" => ncols, "mesh/cols" => nrows)
+    push!(axis, series_func(series_opt, Table(surface_to_vecs(opt[:x], opt[:y], opt[:z])...)))
+    return pgfx_add_legend!(axis, series, opt)
 end
 
 function pgfx_add_series!(::Val{:contour3d}, axis, series_opt, series, series_func, opt)
-    contour_opt = Options("labels" => opt[:contour_labels])
+    contour_opt = Options("labels" => DataSeries.has_contour_labels(series))
     # pgfplots maps the levels on the colormap of the axis unless the lines have a color of their own
     if (lc = opt[:linecolor]) isa Colorant
         push!(contour_opt, "draw color" => lc)
@@ -979,30 +1112,48 @@ function pgfx_add_series!(::Val{:contour3d}, axis, series_opt, series, series_fu
         key = PlotsBase.contour_key_color(series, get_clims(series[:subplot], series))
         push!(series_opt, "legend image post style" => Options("draw" => key))
     end
+    # the nodes and not the label style as a whole, whose `scale` also spreads the labels further apart
+    (scale = pgfx_scaling(series, :fonts)) == 1 ||
+        push!(contour_opt, "contour label style" => Options("every node/.append style" => Options("scale" => scale)))
     push!(series_opt, "contour prepared" => contour_opt)
-    push!(
-        axis,
-        series_func(
-            merge(series_opt, pgfx_linestyle(opt)),
-            Table(Contour.contours(pgfx_series_arguments(series, opt)..., opt[:levels])),
-        ),
-    )
+    contours = Contour.contours(pgfx_series_arguments(series, opt)..., opt[:levels])
+    levels = Contour.level.(Contour.levels(contours))
+    texts = DataSeries.contour_label_texts(series, levels)
+    plot_opt = merge(series_opt, pgfx_linestyle(opt))
+    if texts ≡ nothing
+        push!(axis, series_func(plot_opt, Table(contours)))
+    else
+        # pgfplots writes the value of a level, so a text of its own takes a plot for that level
+        opt[:contour_labels] isa Function && (texts = map(t -> pgfx_sanitize_string(t isa AbstractString ? t : string(t)), texts))
+        drawn = filter(((cl, _),) -> !isempty(Contour.lines(cl)), collect(zip(Contour.levels(contours), texts)))
+        for (cl, text) in drawn
+            level_opt = merge(contour_opt, Options("label node code/.code" => "\\node {$text};"))
+            one = merge(plot_opt, Options("contour prepared" => level_opt, "forget plot" => nothing))
+            push!(axis, series_func(one, Table(Contour.ContourCollection([cl]))))
+        end
+        isempty(drawn) || delete!(axis.contents[end].options, "forget plot")
+    end
     return pgfx_add_legend!(axis, series, opt)
 end
 
 function pgfx_add_series!(::Val{:quiver}, axis, series_opt, series, series_func, opt)
     if (quiver = opt[:quiver]) ≢ nothing
         x, y, z = opt[:x], opt[:y], opt[:z]
+        pts = z ≡ nothing ? (x, y) : (x, y, z)
+        # arrows with an end that isn't finite are left out, as on the other backends
+        arrows = filter(i -> all(v -> isfinite(v[i]), (pts..., quiver...)), eachindex(x))
         # as drawn by the quiver recipe on other backends
         arw = opt[:arrow] isa Arrow ? opt[:arrow] : arrow()
-        if !pgfx_quiver_axes(series[:subplot])
+        # an arrow for each plot where pgfplots can't draw a quiver, or the arrows have a color or width of their own
+        if !pgfx_quiver_axes(series[:subplot]) || DataSeries.has_attribute_segments(series)
             z ≡ nothing || pgfx_axis!(axis.options, series[:subplot], :z)
             push!(series_opt, pgfx_arrow_tips(arw) => nothing)
-            for i in eachindex(x)
-                ends = map((p, d) -> [p[i], p[i] + d[i]], z ≡ nothing ? (x, y) : (x, y, z), quiver)
-                push!(axis, series_func(merge(series_opt, Options("forget plot" => nothing)), PGFPlotsX.Coordinates(ends...)))
+            for i in arrows
+                ends = map((p, d) -> [p[i], p[i] + d[i]], pts, quiver)
+                arrow_opt = merge(series_opt, pgfx_linestyle(opt, i), Options("forget plot" => nothing))
+                push!(axis, series_func(arrow_opt, PGFPlotsX.Coordinates(ends...)))
             end
-            isempty(x) || delete!(axis.contents[end].options, "forget plot")
+            isempty(arrows) || delete!(axis.contents[end].options, "forget plot")
             return pgfx_add_legend!(axis, series, opt)
         end
         push!(
@@ -1016,9 +1167,9 @@ function pgfx_add_series!(::Val{:quiver}, axis, series_opt, series, series_func,
         table = if z ≢ nothing
             push!(series_opt["quiver"], "w" => "\\thisrow{w}")
             pgfx_axis!(axis.options, series[:subplot], :z)
-            [:x => x, :y => y, :z => z, :u => quiver[1], :v => quiver[2], :w => quiver[3]]
+            [:x => x[arrows], :y => y[arrows], :z => z[arrows], :u => quiver[1][arrows], :v => quiver[2][arrows], :w => quiver[3][arrows]]
         else
-            [:x => x, :y => y, :u => quiver[1], :v => quiver[2]]
+            [:x => x[arrows], :y => y[arrows], :u => quiver[1][arrows], :v => quiver[2][arrows]]
         end
         pgfx_add_legend!(push!(axis, series_func(series_opt, Table(table))), series, opt)
     end
@@ -1077,7 +1228,7 @@ pgfx_series_arguments(series, opt, range) =
     map(a -> a[range], pgfx_series_arguments(series, opt))
 pgfx_series_arguments(series, opt) =
 if (st = series[:seriestype]) in (:contour, :contour3d)
-    opt[:x], opt[:y], handle_surface(opt[:z])
+    map(handle_surface, (opt[:x], opt[:y], opt[:z]))
 elseif st in (:heatmap, :surface, :wireframe)
     surface_to_vecs(opt[:x], opt[:y], opt[:z])
 elseif RecipesPipeline.is3d(st)
@@ -1155,6 +1306,22 @@ pgfx_get_yguide_pos(k::Symbol) = get(
     nothing,
 )
 
+# the guides of a polar plot go below and left of the circle, as on PythonPlot, clear of the angle labels
+function pgfx_polar_guide_pos(sp, letter)
+    axis = sp[get_attr_symbol(letter, :axis)]
+    far = axis[:guide_position] ≡ (letter ≡ :x ? :top : :right)
+    # the angle labels are wider than high
+    room = (letter ≡ :x ? 2 : 3.5) * sp[:xaxis][:tick_font_size] * pgfx_scaling(sp, :fonts)
+    shift = "$(far ? room : -room)pt"
+    return if letter ≡ :x
+        along = get((left = 0, right = 1), axis[:guide_font_halign], 0.5)
+        ("at" => "{($along, $(Int(far)))}", "anchor" => far ? "south" : "north", "yshift" => shift)
+    else
+        along = get((bottom = 0, top = 1), axis[:guide_font_valign], 0.5)
+        ("at" => "{($(Int(far)), $along)}", "anchor" => far ? "north" : "south", "xshift" => shift)
+    end
+end
+
 pgfx_get_legend_pos(k::AbstractString) = pgfx_get_legend_pos(Symbol(k))
 pgfx_get_legend_pos(t::Tuple{<:Real, <:Real}) = ("at" => curly(t), "anchor" => "north west")
 pgfx_get_legend_pos(nt::NamedTuple) = ("at" => curly(nt.at), "anchor" => string(nt.anchor))
@@ -1213,9 +1380,11 @@ end
 
 function pgfx_get_legend_style(sp)
     cstr = plot_color(sp[:legend_background_color])
+    lp = sp[:legend_position]
+    lp ≡ :best && (lp = PlotsBase._guess_best_legend_position(lp, sp))
     return merge(
         pgfx_linestyle(
-            pgfx_thickness_scaling(sp),
+            pgfx_scaling(sp, :lines),
             sp[:legend_foreground_color],
             alpha(plot_color(sp[:legend_foreground_color])),
             "solid",
@@ -1224,7 +1393,7 @@ function pgfx_get_legend_style(sp)
             "fill" => cstr,
             "fill opacity" => alpha(cstr),
             "text opacity" => alpha(plot_color(sp[:legend_font_color])),
-            "font" => pgfx_font(sp[:legend_font_size], pgfx_thickness_scaling(sp)),
+            "font" => pgfx_font(sp[:legend_font_size], pgfx_scaling(sp, :fonts)),
             "text" => plot_color(sp[:legend_font_color]),
             "cells" => Options(
                 "anchor" => get(
@@ -1233,7 +1402,7 @@ function pgfx_get_legend_style(sp)
                     "west",
                 ),
             ),
-            pgfx_get_legend_pos(sp[:legend_position])...,
+            pgfx_get_legend_pos(lp)...,
             pgfx_outer_bottom_pos(sp)...,
         ),
     )
@@ -1259,7 +1428,7 @@ pgfx_get_title_pos(s::Symbol) = get(
 function pgfx_get_ticklabel_style(sp, axis)
     cstr = plot_color(axis[:tick_font_color])
     opt = Options(
-        "font" => pgfx_font(axis[:tick_font_size], pgfx_thickness_scaling(sp)),
+        "font" => pgfx_font(axis[:tick_font_size], pgfx_scaling(sp, :fonts)),
         "color" => cstr,
         "draw opacity" => alpha(cstr),
         "rotate" => axis[:tick_font_rotation],
@@ -1289,7 +1458,7 @@ end
 function pgfx_get_colorbar_ticklabel_style(sp)
     cstr = plot_color(sp[:colorbar_tick_font_color])
     return Options(
-        "font" => pgfx_font(sp[:colorbar_tick_font_size], pgfx_thickness_scaling(sp)),
+        "font" => pgfx_font(sp[:colorbar_tick_font_size], pgfx_scaling(sp, :fonts)),
         "color" => cstr,
         "draw opacity" => alpha(cstr),
         "rotate" => sp[:colorbar_tick_font_rotation],
@@ -1298,7 +1467,7 @@ end
 function pgfx_get_colorbar_title_style(sp)
     cstr = plot_color(sp[:colorbar_title_font_color])
     return Options(
-        "font" => pgfx_font(sp[:colorbar_title_font_size], pgfx_thickness_scaling(sp)),
+        "font" => pgfx_font(sp[:colorbar_title_font_size], pgfx_scaling(sp, :fonts)),
         "color" => cstr,
         "draw opacity" => alpha(cstr),
         "rotate" => sp[:colorbar_title_font_rotation],
@@ -1337,15 +1506,11 @@ pgfx_colormap(cl::PlotUtils.AbstractColorList) = pgfx_colormap(PlotUtils.color_l
 pgfx_colormap(c::Colorant) = pgfx_colormap([c, c])
 pgfx_colormap(v::Vector{<:Colorant}) =
     join(map(c -> @sprintf("rgb=(%.8f,%.8f,%.8f)", red(c), green(c), blue(c)), v), '\n')
+# a categorical gradient has one value more than colors, `piecewise const` ends the last color there
 pgfx_colormap(cg::PlotUtils.ColorGradient) = join(
-    map(1:length(cg)) do i
-        @sprintf(
-            "rgb(%.8f)=(%.8f,%.8f,%.8f)",
-            cg.values[i],
-            red(cg.colors[i]),
-            green(cg.colors[i]),
-            blue(cg.colors[i])
-        )
+    map(eachindex(cg.values)) do i
+        c = cg.colors[min(i, length(cg))]
+        @sprintf("rgb(%.8f)=(%.8f,%.8f,%.8f)", cg.values[i], red(c), green(c), blue(c))
     end,
     '\n',
 )
@@ -1364,9 +1529,15 @@ pgfx_bare_axis(sp) = isempty(sp[:title]) && all((:x, :y)) do letter
     axis[:ticks] in (nothing, false, :none) && isempty(PlotsBase.get_guide(axis))
 end
 
-pgfx_thickness_scaling(plt::Plot) = plt[:thickness_scaling]
-pgfx_thickness_scaling(sp::Subplot) = pgfx_thickness_scaling(sp.plt)
-pgfx_thickness_scaling(series) = pgfx_thickness_scaling(series[:subplot])
+# a width left to pgfplots is only spelled out to scale it
+pgfx_width(sp, w, default) = if w ≡ :auto
+    (lines = get_category_scaling(sp, :lines)) == 1 ? Options() : Options("line width" => lines * default)
+else
+    Options("line width" => pgfx_scaling(sp, :lines) * w)
+end
+
+pgfx_scaling(x::Union{Plot, Subplot, Series}, category) = get_scaling(x, category)
+pgfx_scaling(plotattributes, category) = get_scaling(Series(plotattributes), category)
 
 const pgfx_patterns = (
     (/) = "north east lines",
@@ -1397,22 +1568,22 @@ function pgfx_linestyle(linewidth::Real, color, α = 1, linestyle = :solid)
 end
 
 function pgfx_linestyle(plotattributes, i = 1)
-    lw = pgfx_thickness_scaling(plotattributes) * get_linewidth(plotattributes, i)
+    lw = pgfx_scaling(plotattributes, :lines) * get_linewidth(plotattributes, i)
     lc = single_color(get_linecolor(plotattributes, i))
     la = get_linealpha(plotattributes, i)
     ls = get_linestyle(plotattributes, i)
     return pgfx_linestyle(lw, lc, la, ls)
 end
 
-function pgfx_font(fontsize, thickness_scaling = 1, font = "\\selectfont")
-    fs = fontsize * thickness_scaling
+function pgfx_font(fontsize, scaling = 1, font = "\\selectfont")
+    fs = fontsize * scaling
     return "{\\fontsize{$fs pt}{$(1.3fs) pt}$font}"
 end
 
 # If a particular fontsize parameter is `nothing`, produce a figure that doesn't specify the
 # font size, and therefore uses whatever fontsize is utilised by the doc in which the
 # figure is located.
-pgfx_font(fontsize::Nothing, thickness_scaling = 1, font = "\\selectfont") = curly(font)
+pgfx_font(fontsize::Nothing, scaling = 1, font = "\\selectfont") = curly(font)
 
 pgfx_should_add_to_legend(series::Series) =
     series.plotattributes[:primary] &&
@@ -1444,7 +1615,7 @@ function pgfx_marker(plotattributes, i = 1)
             get_markerstrokealpha(plotattributes, i),
         )
     mark_size =
-        pgfx_thickness_scaling(plotattributes) *
+        pgfx_scaling(plotattributes, :markers) *
         0.75 *
         _cycle(plotattributes[:markersize], i)
     mark_freq = if !any(isnan, plotattributes[:y]) && plotattributes[:markershape] isa AVec
@@ -1462,7 +1633,7 @@ function pgfx_marker(plotattributes, i = 1)
             "fill" => cstr,
             "fill opacity" => alpha(cstr),
             "line width" =>
-                pgfx_thickness_scaling(plotattributes) *
+                pgfx_scaling(plotattributes, :lines) *
                 0.75 *
                 _cycle(plotattributes[:markerstrokewidth], i),
             "rotate" => if shape ≡ :dtriangle
@@ -1484,7 +1655,7 @@ function pgfx_add_annotation!(
         o,
         pos,
         val,
-        thickness_scaling = 1;
+        scaling = 1;
         cs = "axis cs:",
         options = Options(),
     )
@@ -1502,7 +1673,7 @@ function pgfx_add_annotation!(
             "color" => cstr,
             "draw opacity" => float(alpha(cstr)),  # float(...): convert N0f8
             "rotate" => val.font.rotation,
-            "font" => pgfx_font(val.font.pointsize, thickness_scaling),
+            "font" => pgfx_font(val.font.pointsize, scaling),
         ),
         options,
     )
@@ -1557,7 +1728,9 @@ pgfx_sanitize_string(p::PlotText) = PlotText(pgfx_sanitize_string(p.str), p.font
 pgfx_sanitize_string(s::LaTeXString) = LaTeXString(replace(s, r"\\?([#%])" => s"\\\1"))
 function pgfx_sanitize_string(s::AbstractString)
     # regular latex text with the following special characters won't compile if not sanitized (escaped)
-    sanitized = replace(s, r"\\?([#%_&\{\}\$])" => s"\\\1", r"(?<!\\)\^" => s"\\^{}")
+    sanitized = replace(
+        s, r"\\?([#%_&\{\}\$])" => s"\\\1", r"\\(?![#%_&\{\}\$])" => s"\\textbackslash{}", r"(?<!\\)\^" => s"\\^{}"
+    )
     return map(collect(sanitized)) do c
         if isascii(c)
             c
@@ -1565,6 +1738,19 @@ function pgfx_sanitize_string(s::AbstractString)
             Latexify.latexify(c; parse = false)
         end
     end |> join |> LaTeXString
+end
+
+# the axis of an inset in data coordinates, within that of its parent, which the margins make
+# smaller than the plot area
+function pgfx_data_inset_box(sp)
+    p, r = sp.parent, PlotsBase.inset_rect(sp)
+    pa = plotarea(p)
+    w = width(pa) - p[:left_margin] - p[:right_margin]
+    h = height(pa) - p[:top_margin] - p[:bottom_margin]
+    return (
+        left(pa) + p[:left_margin] + left(r).value * w, top(pa) + p[:top_margin] + top(r).value * h,
+        width(r).value * w, height(r).value * h,
+    )
 end
 
 function pgfx_sanitize_plot!(plt)
@@ -1631,6 +1817,14 @@ function wrap_power_labels(labels::AVec{<:AbstractString})
     return new_labels
 end
 
+# the degree sign of the angle ticks, in math mode
+function pgfx_angle_ticks(sp, axis)
+    formatter = axis[:formatter]
+    vals, labs = get_ticks(sp, axis, formatter = latex_formatter(formatter))
+    (formatter isa Function || axis[:ticks] isa Tuple) && return vals, labs
+    return vals, replace.(labs, r"^(.*)°$" => s"$\1^\\circ$")
+end
+
 # --------------------------------------------------------------------------------------
 function pgfx_axis!(opt::Options, sp::Subplot, letter)
     axis = sp[get_attr_symbol(letter, :axis)]
@@ -1643,7 +1837,7 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
         "$(letter)label" => PlotsBase.get_guide(axis),
         "$(letter) tick style" => merge(
             Options("color" => color(tick_color), "opacity" => alpha(tick_color)),
-            (w = axis[:tick_line_width]) ≡ :auto ? Options() : Options("line width" => pgfx_thickness_scaling(sp) * w),
+            pgfx_width(sp, axis[:tick_line_width], 0.2),  # pgfplots draws ticks `very thin`
         ),
         "$(letter) tick label style" => Options(
             "color" => color(tick_color),
@@ -1666,22 +1860,29 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
     end
     along = "{(ticklabel cs:$(letter ≡ :y ? get((bottom = 0, top = 1), axis[:guide_font_valign], 0.5) : get((left = 0, right = 1), axis[:guide_font_halign], 0.5)))}"
 
+    # pgfplots slopes the x guide of a polar axis along the circle, cleared before the label style appends to it
+    ispolar(sp) && letter ≡ :x && push!(opt, "every axis x label/.style" => "")
+
     # add label font
     cstr = plot_color(axis[:guide_font_color])
     push!(
         opt,
         "$(letter)label style" => Options(
-            (labelpos ≡ nothing ? ("at" => along, "anchor" => "near ticklabel") : (labelpos => nothing,))...,
-            "font" => pgfx_font(axis[:guide_font_size], pgfx_thickness_scaling(sp)),
+            (
+                ispolar(sp) ? pgfx_polar_guide_pos(sp, letter) :
+                    labelpos ≡ nothing ? ("at" => along, "anchor" => "near ticklabel") : (labelpos => nothing,)
+            )...,
+            "font" => pgfx_font(axis[:guide_font_size], pgfx_scaling(sp, :fonts)),
             "color" => cstr,
             "draw opacity" => alpha(cstr),
-            "rotate" => axis[:guide_font_rotation],
+            "rotate" => axis[:guide_font_rotation] + (ispolar(sp) && letter ≡ :y ? 90 : 0),
         ),
     )
     letter ≡ :x && pgfx_legend_below_labels(sp) && push!(opt["xlabel style"], "name" => pgfx_xlabel_name(sp))
 
     # flip/reverse?
-    axis[:flip] && push!(opt, "$letter dir" => "reverse")
+    flip_radius = ispolar(sp) && letter ≡ :y
+    axis[:flip] && !flip_radius && push!(opt, "$letter dir" => "reverse")
 
     # scale
     scale = axis[:scale]
@@ -1717,6 +1918,21 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
         end
     end
     push!(opt, "$(letter)min" => lims[1], "$(letter)max" => lims[2])
+    if flip_radius && !is_log_scale && (axis[:flip] || lims[1] != 0)
+        # pgfplots keeps radius 0 at the center, so shift the radii to start the radial axis at its lower limit,
+        # or mirror them to end it at its upper one when flipped
+        trafo, inverse = if axis[:flip]
+            push!(opt, "ymin" => lims[2], "ymax" => lims[1])
+            "($(lims[2]))-(#1)", "($(lims[2]))-(#1)"
+        else
+            "#1-($(lims[1]))", "#1+($(lims[1]))"
+        end
+        push!(
+            opt,
+            "y coord trafo/.code" => "\\pgfmathparse{$trafo}",
+            "y coord inv trafo/.code" => "\\pgfmathparse{$inverse}",
+        )
+    end
     # pgfplots fails with "Dimension too large" for points far outside the axis, those are left out
     if !is_log_scale && !ispolar(sp) && !RecipesPipeline.is3d(sp) && all(isfinite, lims)
         lo, hi = lims .+ (-10, 10) .* (lims[2] - lims[1])
@@ -1727,16 +1943,15 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
     end
 
     if axis[:ticks] ∉ (nothing, false, :none, :native) && framestyle ≢ :none
-        vals, labs =
-            ticks = get_ticks(sp, axis, formatter = latex_formatter(axis[:formatter]))
-        # pgfplot ignores ticks with angles below `90` when `xmin = 90`, so shift values
-        tick_values = if ispolar(sp) && letter ≡ :x
-            vcat(rad2deg.(vals[3:end]), 360, 405)
+        angles = ispolar(sp) && letter ≡ :x
+        vals, labs = ticks = if angles
+            pgfx_angle_ticks(sp, axis)
         else
-            vals
+            get_ticks(sp, axis, formatter = latex_formatter(axis[:formatter]))
         end
+        tick_values = angles ? rad2deg.(vals) : vals
         tick_labels = if axis[:showaxis]
-            if is_log_scale && axis[:ticks] ≡ :auto
+            if is_log_scale && axis[:ticks] ≡ :auto && axis[:formatter] ∉ (:si, :none)
                 labels = wrap_power_labels(labs)
                 if (lab = first(labels)) isa LaTeXString || pgfx_is_inline_math(lab)
                     join(labels, ',')
@@ -1744,12 +1959,7 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
                     "\\(" * join(labels, "\\),\\(") * "\\)"
                 end
             else
-                labels = if ispolar(sp) && letter ≡ :x
-                    vcat(labs[3:end], "0", "45")
-                else
-                    labs
-                end
-                join(is_log_scale ? wrap_power_labels(labels) : labels, ',')
+                join(is_log_scale ? wrap_power_labels(labs) : labs, ',')
             end
         else
             ""
@@ -1757,7 +1967,8 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
         push!(
             opt,
             "$(letter)ticklabels" => curly(tick_labels),
-            "$(letter)tick" => curly(join(tick_values, ',')),
+            # pgfplots places its own ticks given an empty list
+            "$(letter)tick" => isempty(tick_values) ? "\\empty" : curly(join(tick_values, ',')),
             if (tick_dir = axis[:tick_direction]) ≡ :none || axis[:showaxis] ≡ false
                 "$(letter)tick style" => "draw=none"
             else
@@ -1765,9 +1976,9 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
             end,
             "$(letter)ticklabel style" => pgfx_get_ticklabel_style(sp, axis),
             "$letter grid style" => pgfx_linestyle(
-                pgfx_thickness_scaling(sp) * axis[:gridlinewidth],
-                axis[:foreground_color_grid],
-                axis[:gridalpha],
+                pgfx_scaling(sp, :lines) * axis[:gridlinewidth],
+                PlotsBase.grid_color(sp, axis[:foreground_color_grid], axis[:gridalpha]),
+                nothing,
                 axis[:gridstyle],
             ),
         )
@@ -1779,9 +1990,7 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
         #       Unfortunately this conflicts with `:zerolines` framestyle hack.
         #       So minor ticks are not working with `:zerolines`.
         if (minor_ticks = get_minor_ticks(sp, axis, ticks)) ≢ nothing
-            if ispolar(sp) && letter ≡ :x
-                minor_ticks = vcat(rad2deg.(minor_ticks[3:end]), 360, 405)
-            end
+            angles && (minor_ticks = rad2deg.(minor_ticks))
             push!(
                 opt,
                 "extra $letter ticks" => curly(join(minor_ticks, ',')),
@@ -1789,9 +1998,9 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
                 "extra $letter tick style" => Options(
                     "grid" => axis[:minorgrid] ? "major" : "none",
                     "$letter grid style" => pgfx_linestyle(
-                        pgfx_thickness_scaling(sp) * axis[:minorgridlinewidth],
-                        axis[:foreground_color_minor_grid],
-                        axis[:minorgridalpha],
+                        pgfx_scaling(sp, :lines) * axis[:minorgridlinewidth],
+                        PlotsBase.grid_color(sp, axis[:foreground_color_minor_grid], axis[:minorgridalpha]),
+                        nothing,
                         axis[:minorgridstyle],
                     ),
                     if length(minor_ticks) > 0
@@ -1826,7 +2035,7 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
     end
 
     if framestyle ≡ :zerolines
-        gs = pgfx_linestyle(pgfx_thickness_scaling(sp), axis[:foreground_color_border], 1)
+        gs = pgfx_linestyle(pgfx_scaling(sp, :lines), axis[:foreground_color_border], 1)
         push!(
             opt,
             "extra $letter ticks" => "0",
@@ -1845,7 +2054,7 @@ function pgfx_axis!(opt::Options, sp::Subplot, letter)
             "{draw opacity = 0}"
         else
             ls = pgfx_linestyle(
-                pgfx_thickness_scaling(sp) * ((w = axis[:border_width]) ≡ :auto ? 1 : w),
+                pgfx_scaling(sp, :lines) * ((w = axis[:border_width]) ≡ :auto ? 1 : w),
                 axis[:foreground_color_border],
                 1,
             )
@@ -1862,7 +2071,7 @@ end
 # to fit ticks, tick labels, guides, colorbars, etc.
 PlotsBase._update_min_padding!(sp::Subplot{PGFPlotsXBackend}) = sp.minpad =
 if (leg = sp[:legend_position]) in
-        (:best, :outertopright, :outerright, :outerbottomright) ||
+        (:outertopright, :outerright, :outerbottomright) ||
         (leg isa Tuple && leg[1] ≥ 1)
     (0mm, 0mm, 5mm, 0mm)
 else

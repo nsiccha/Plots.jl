@@ -53,10 +53,21 @@ _update_inset_padding!(sp::Subplot) =
     sp.minpad = max.(sp.minpad, isp.minpad)
 end
 
+# the sides given by `padding` replace the measured ones
+_fix_padding!(::AbstractLayout) = nothing
+function _fix_padding!(sp::Subplot)
+    padding = sp[:padding]
+    (padding ≡ nothing || is_plot_text(sp) || !is_attr_supported(sp.plt.backend, :padding)) && return nothing
+    sp.minpad = map((side, measured) -> get(padding, side, measured), (:left, :top, :right, :bottom), sp.minpad)
+    return nothing
+end
+
 # leftpad, toppad, rightpad, bottompad
 function _update_min_padding!(layout::GridLayout)
     map(_update_min_padding!, layout.grid)
     map(_update_inset_padding!, layout.grid)
+    # after the insets, so that a twin axis doesn't widen a fixed side
+    foreach(_fix_padding!, layout.grid)
     layout.minpad = compute_minpad(
         layout.grid[:, 1],
         layout.grid[1, :],
@@ -90,10 +101,8 @@ function recompute_lengths(v)
     return map(x -> x == 0pct ? leftover / cnt : x, v)  # fill in the blanks
 end
 
-# recursively compute the bounding boxes for the layout and plotarea (relative to canvas!)
-function update_child_bboxes!(layout::GridLayout, minimum_perimeter = [0mm, 0mm, 0mm, 0mm])
-    nr, nc = size(layout)
-
+# the padding of each column and row of a layout, at least that of its parent on the perimeter
+function _grid_paddings(layout::GridLayout, minimum_perimeter)
     # create a matrix for each minimum padding direction
     minpad_left, minpad_top, minpad_right, minpad_bottom = paddings(layout.grid)
 
@@ -110,6 +119,14 @@ function update_child_bboxes!(layout::GridLayout, minimum_perimeter = [0mm, 0mm,
     pad_top[1] = max(pad_top[1], toppad(minimum_perimeter))
     pad_right[end] = max(pad_right[end], rightpad(minimum_perimeter))
     pad_bottom[end] = max(pad_bottom[end], bottompad(minimum_perimeter))
+    return pad_left, pad_top, pad_right, pad_bottom
+end
+
+# recursively compute the bounding boxes for the layout and plotarea (relative to canvas!)
+function update_child_bboxes!(layout::GridLayout, minimum_perimeter = [0mm, 0mm, 0mm, 0mm])
+    nr, nc = size(layout)
+
+    pad_left, pad_top, pad_right, pad_bottom = _grid_paddings(layout, minimum_perimeter)
 
     # limit the padding in each direction to 95% of the layout, shrinking every pad alike
     if (total_pad_horizontal = sum(pad_left + pad_right)) > (max_pad_horizontal = 0.95width(layout))
@@ -130,6 +147,7 @@ function update_child_bboxes!(layout::GridLayout, minimum_perimeter = [0mm, 0mm,
     @assert total_plotarea_vertical > 0mm
 
     # recompute widths/heights
+    _fit_plot_title!(layout, total_plotarea_vertical)
     layout.widths = recompute_lengths(layout.widths)
     layout.heights = recompute_lengths(layout.heights)
 
@@ -164,13 +182,78 @@ function update_child_bboxes!(layout::GridLayout, minimum_perimeter = [0mm, 0mm,
     return
 end
 
+function _title_subplot(layout::GridLayout)
+    sp = first(layout.grid)
+    return sp isa Subplot && get(sp.attr, :plot_text, nothing) ≡ :title ? sp : nothing
+end
+
+# the height a plot title of several lines or a large font needs, `0mm` when `plot_titlevspan` will do
+function _plot_title_height(sp)
+    plt = sp.plt
+    # PythonPlot makes room for the title as padding
+    plt.backend isa get(_backendType, :pythonplot, NoneBackend) && return 0mm
+    lines, size = 1 + count('\n', string(sp[:title])), sp[:title_font_size]
+    # a title of one line at the default size keeps the strip of `plot_titlevspan`
+    size *= get_category_scaling(plt, :fonts)
+    lines == 1 && size ≤ _plot_defaults[:plot_title_font_size] && return 0mm
+    return (1.3lines - 0.3) * size * get_thickness_scaling(plt) * pt
+end
+
+_plot_title_share(sp, needed, available) = max(sp.plt[:plot_titlevspan], min(needed / available, 0.5))
+
+# the strip of the plot title grows with the lines and the font size of the title
+function _fit_plot_title!(layout::GridLayout, available)
+    (sp = _title_subplot(layout)) ≡ nothing && return nothing
+    share = _plot_title_share(sp, _plot_title_height(sp), available)
+    layout.heights = [share * pct, (1 - share) * pct]
+    return nothing
+end
+
+# a top margin wider than the default one also goes above the plot title
+function _plot_title_margin(plt)
+    isempty(plt[:plot_title]) && return 0mm
+    margin = minimum(sp -> sp[:top_margin], filter(!is_plot_text, plt.subplots))
+    return max(0mm, margin - Commons._subplot_defaults[:margin])
+end
+
+# an inset placed by data coordinates of its parent, `(x = (x1, x2), y = (y1, y2))`
+isdatainset(sp) = sp.parent isa Subplot && sp[:relative_bbox] isa NamedTuple
+
+# the part of its parent's plot area an inset covers, data coordinates taken at the current limits
+inset_rect(sp) = isdatainset(sp) ? data_rect(sp.parent, sp[:relative_bbox]) : sp[:relative_bbox]
+
+# a value as the number its axis has for it, as for the data of that axis
+data_value(axis, v::Real) = v
+data_value(axis, v::Dates.TimeType) = Dates.value(v)
+data_value(axis, v::Number) = first(Axes.process_limits((v, v), axis))  # a quantity, in the unit of the axis
+function data_value(axis, v)
+    i = get(axis[:discrete_map], v, nothing)
+    isnothing(i) && throw(ArgumentError("$(repr(v)) is not a category of the $(axis[:letter]) axis"))
+    return axis[:continuous_values][i]
+end
+
+function data_rect(sp, (; x, y))
+    (RecipesPipeline.is3d(sp) || ispolar(sp)) &&
+        throw(ArgumentError("an inset in data coordinates needs a 2d cartesian parent"))
+    function fractions(values, lims, axis)
+        f = RecipesPipeline.scale_func(axis[:scale])
+        lo, hi = f.(lims)
+        v = map(v -> data_value(axis, v), values)
+        t = @. (f(v) - lo) / (hi - lo)
+        return minmax((axis[:flip] ? 1 .- t : t)...)
+    end
+    x1, x2 = fractions(x, xlims(sp), sp[:xaxis])
+    y1, y2 = fractions(y, ylims(sp), sp[:yaxis])
+    return bbox(x1, 1 - y2, x2 - x1, y2 - y1)
+end
+
 """
 For each inset (floating) subplot, resolve the relative position
 to absolute canvas coordinates, relative to the parent's plotarea.
 """
 update_inset_bboxes!(plt::Plot) =
     for sp in plt.inset_subplots
-    p_area = Measures.resolve(plotarea(sp.parent), sp[:relative_bbox])
+    p_area = Measures.resolve(plotarea(sp.parent), inset_rect(sp))
     plotarea!(sp, p_area)
     # NOTE: `lens` example, `pgfplotsx` for non-regression
     bbox!(
@@ -279,19 +362,55 @@ layout_attrs(n_override::Integer, layout::Union{AbstractVecOrMat, GridLayout}) =
 
 # ----------------------------------------------------------------------
 
+function check_layout_order(order)
+    Symbol(order) in (:row, :column) && return Symbol(order)
+    throw(ArgumentError("the layout order (preference `layout_order`) is `row` or `column`, got `$order`"))
+end
+
+# read during precompilation, as `SAVEFIG_OVERWRITE` is
+const LAYOUT_ORDER =
+    ScopedValue(check_layout_order(Preferences.load_preference(PlotsBase, "layout_order", "row")))
+
+# the cells of a grid, in the order in which its subplots are numbered
+function numbered_cells(layout::GridLayout)
+    cells = CartesianIndices(layout.grid)
+    # the `order` of a grid preempts `LAYOUT_ORDER`, for recipes which count on one
+    order = check_layout_order(get(layout.attr, :order, LAYOUT_ORDER[]))
+    return order ≡ :column ? cells : permutedims(cells)
+end
+
 function build_layout(args...)
     layout, n = layout_attrs(args...)
     return build_layout(layout, n, Array{Plot}(undef, 0))
 end
 
+# size of a plain grid of plots which all have an explicit size, `nothing` otherwise
+function grid_plots_size(layout, plts)
+    layout isa GridLayout || return nothing
+    nr, nc = size(layout)
+    all(p -> is_explicit(p.attr, :size) && get(p.attr, :auto_size, nothing) ≡ nothing, plts) || return nothing
+    all(layout.grid) do l
+        l isa EmptyLayout && get(l.attr, :width, :auto) ≡ :auto && get(l.attr, :height, :auto) ≡ :auto &&
+            !get(l.attr, :blank, false)
+    end || return nothing
+    widths, heights = zeros(Int, nc), zeros(Int, nr)
+    for (cell, p) in zip(numbered_cells(layout), plts)
+        r, c = Tuple(cell)
+        w, h = p[:size]
+        widths[c] = max(widths[c], w)
+        heights[r] = max(heights[r], h)
+    end
+    return (sum(widths), sum(heights))
+end
+
 # n is the number of subplots...
 function build_layout(layout::GridLayout, n::Integer, plts::AVec{Plot})
-    nr, nc = size(layout)
     subplots = Subplot[]
     spmap = Plots.SubplotMap()
     empty = isempty(plts)
     i = 0
-    for r in 1:nr, c in 1:nc
+    for cell in numbered_cells(layout)
+        r, c = Tuple(cell)
         l = layout[r, c]
         if isa(l, EmptyLayout) && !get(l.attr, :blank, false)
             if empty
@@ -362,23 +481,38 @@ function link_axes!(axes::Axis...)
     return
 end
 
-# figure out which subplots to link
-function link_subplots(a::AbstractArray{AbstractLayout}, axissym::Symbol)
-    subplots = []
-    for l in a
-        while l isa GridLayout && size(l) == (1, 1)
+# the subplot or grid in a cell, through the grids of one cell that composing plots wraps them in,
+# and through the grids which put a plot title or label next to it
+function unwrap_cell(l)
+    while l isa GridLayout
+        if any(is_plot_text, l.grid)
+            l = l.grid[findfirst(!is_plot_text, l.grid)]
+        elseif size(l) == (1, 1)
             l = l[1, 1]
+        else
+            break
         end
-        l isa Subplot && push!(subplots, l)
     end
-    return subplots
+    return l
 end
 
-# for some vector or matrix of layouts, filter only the Subplots and link those axes
-function link_axes!(a::AbstractArray{AbstractLayout}, axissym::Symbol)
-    subplots = link_subplots(a, axissym)
-    axes = [sp.attr[axissym] for sp in subplots]
-    return length(axes) > 0 && link_axes!(axes...)
+leaf_subplots(l::Subplot) = is_plot_text(l) ? Subplot[] : [l]
+leaf_subplots(l::GridLayout) = mapreduce(leaf_subplots, vcat, l.grid; init = Subplot[])
+leaf_subplots(l::AbstractLayout) = Subplot[]
+
+# link the axes of the subplots in a row (`:yaxis`) or column (`:xaxis`) of cells. Grids of the same shape filling
+# it, as plots with layouts of their own put side by side, have their rows or columns linked across one another
+function link_axes!(cells::AbstractVector{AbstractLayout}, axissym::Symbol)
+    cells = map(unwrap_cell, cells)
+    if length(cells) > 1 && all(l -> l isa GridLayout, cells) && allequal(size.(cells))
+        dim = axissym ≡ :yaxis ? 1 : 2
+        for k in axes(first(cells).grid, dim)
+            link_axes!(mapreduce(l -> vec(selectdim(l.grid, dim, k)), vcat, cells), axissym)
+        end
+        return
+    end
+    axs = [sp.attr[axissym] for sp in cells if sp isa Subplot && !is_plot_text(sp)]
+    return isempty(axs) || link_axes!(axs...)
 end
 
 # don't do anything for most layout types
@@ -393,17 +527,9 @@ function link_axes!(layout::GridLayout, link::Symbol)
     link in (:y, :both) && for r in 1:nr
         link_axes!(layout.grid[r, :], :yaxis)
     end
-    link ≡ :square && if (sps = filter(l -> isa(l, Subplot), layout.grid)) |> !isempty
-        base_axis = sps[1][:xaxis]
-        for sp in sps
-            link_axes!(base_axis, sp[:xaxis])
-            link_axes!(base_axis, sp[:yaxis])
-        end
-    end
-    if link ≡ :all
-        link_axes!(layout.grid, :xaxis)
-        link_axes!(layout.grid, :yaxis)
-    end
+    sps = leaf_subplots(layout)
+    link ≡ :square && !isempty(sps) && link_axes!(map(sp -> sp[:xaxis], sps)..., map(sp -> sp[:yaxis], sps)...)
+    link ≡ :all && !isempty(sps) && foreach(a -> link_axes!(map(sp -> sp[a], sps)...), (:xaxis, :yaxis))
     return foreach(l -> link_axes!(l, link), layout.grid)
 end
 

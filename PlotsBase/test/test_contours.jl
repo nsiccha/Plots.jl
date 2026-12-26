@@ -142,5 +142,29 @@ end
         # the colorbar keeps to the levels
         lims = drawn(-1:0.5:1)[:cbar_handle].ax.get_ylim()
         @test PythonPlot.pyconvert(Tuple{Float64, Float64}, lims) == (-1, 1)
+        # a number of levels spreads over given `clims`, as on GR
+        pl = contourf(1:10, 1:10, z; clims = (-1, 1))
+        PlotsBase.prepare_output(pl)
+        handle = last(pl[1][1][:serieshandle])
+        @test PythonPlot.pyconvert(Vector{Float64}, handle.levels)[[1, end]] == [-1, 1] && string(handle.extend) == "both"
+    end
+end
+
+@testset "GR contourf draws the outer levels as edges" begin
+    # `z` runs from 2 to 18 along `x`
+    z = repeat(range(2, 18, length = 65)', 65)
+    with(:gr) do
+        GRExt = Base.get_extension(PlotsBase, :GRExt)
+        for (levels, colors) in (([4, 8, 12, 18], 4), ([4, 8, 12], 4), ([10], 2))
+            pl = contourf(2:0.25:18, 2:0.25:18, z; levels, axis = false, grid = false, colorbar = false, linewidth = 0)
+            fn = tempname() * ".png"
+            png(pl, fn)
+            row = load(fn)[end ÷ 2, :]
+            # one color in the middle of each band
+            at(v) = row[round(Int, (v - 2) / 16 * 0.9length(row) + 0.05length(row))]
+            edges = sort(unique([2; levels; 18]))
+            @test length(unique(at.((edges[1:(end - 1)] .+ edges[2:end]) ./ 2))) == colors
+            @test length(GRExt.gr_colorbar_colors(pl[1][1], (2.0, 18.0))) == colors
+        end
     end
 end

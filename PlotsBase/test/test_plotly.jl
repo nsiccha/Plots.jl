@@ -39,6 +39,101 @@ Sys.isunix() && with(:plotly) do
         @test ann[:textangle] == -90
     end
 
+    @testset "Plot x and y labels" begin
+        pl = plot(plot(1:3), plot(1:3); plot_xlabel = "shared time", plot_ylabel = "shared value")
+        anns = Dict(a[:text] => a for a in PlotsBase.plotly_layout(pl)[:annotations])
+        @test haskey(anns, "shared time") && haskey(anns, "shared value")
+        @test get(anns["shared time"], :textangle, 0) == 0 && anns["shared value"][:textangle] == -90
+    end
+
+    @testset "Outer legends have room of their own" begin
+        layout(pl) = (PlotsBase.prepare_output(pl); PlotsBase.plotly_layout(pl))
+        lines(pos; kw...) = plot([1:5, 5:-1:1]; label = ["alpha" "beta"], legend = pos, kw...)
+
+        l = layout(lines(:outertop; title = "title"))
+        legend, title = l[:legend], only(l[:annotations])
+        @test legend[:yanchor] == "top"
+        # two entries are about 49 pixels high
+        @test legend[:y] < title[:y] - 14 / 400
+        @test l[:yaxis][:domain][2] < legend[:y] - 49 / 400
+
+        l = layout(lines(:outerbottom; xlabel = "x"))
+        @test l[:legend][:yanchor] == "bottom"
+        @test l[:yaxis][:domain][1] > l[:legend][:y] + (49 + 30) / 400
+
+        # beside the plot area, and short of the next subplot
+        l = layout(plot(lines(:outerright), plot(1:5; ylabel = "y"); layout = 2))
+        @test l[:yaxis2][:title][:standoff] == 2
+        @test l[:legend][:xanchor] == "right"
+        @test l[:legend][:x] < l[:xaxis2][:domain][1]
+        @test l[:xaxis1][:domain][2] < l[:legend][:x] - 73 / 600
+
+        l = layout(plot(plot(1:5), lines(:outerleft; ylabel = "y"); layout = 2))
+        @test l[:legend2][:xanchor] == "left"
+        @test l[:legend2][:x] > l[:xaxis1][:domain][2]
+        @test l[:xaxis2][:domain][1] > l[:legend2][:x] + 73 / 600
+        @test l[:yaxis2][:title][:standoff] == 2
+
+        # beyond the right axis of a twin, which shares the legend
+        pl = plot(1:5; label = "a", legend = :outerright)
+        plot!(twinx(pl), 10:10:50; label = "b", ylabel = "right")
+        l = layout(pl)
+        @test l[:xaxis1][:domain][2] < l[:legend][:x] - (60 + 30) / 600
+
+        # no room without labelled series
+        @test layout(plot(1:5; label = "", legend = :outerright))[:xaxis][:domain] ==
+            layout(plot(1:5; legend = false))[:xaxis][:domain]
+        # a long list leaves half of the figure to the plot area
+        l = layout(plot(rand(3, 30); label = permutedims(string.(1:30)), legend = :outertop))
+        bottom, top = l[:yaxis][:domain]
+        @test top - bottom > 0.4
+    end
+
+    @testset "Guides, colorbars and outer legends keep clear of each other" begin
+        layout(pl) = (PlotsBase.prepare_output(pl); PlotsBase.plotly_layout(pl))
+        # a y guide stays by its tick labels, away from the plot y label
+        pl = plot(1:5; ylabel = "left", plot_ylabel = "shared")
+        @test layout(pl)[:yaxis1][:title][:standoff] == 2
+        @test layout(plot(1:5; ylabel = "left"))[:yaxis][:title] == "left"
+
+        function colorbar(pl)
+            t = first(t for t in PlotsBase.plotly_series(pl) if haskey(get(t, :marker, Dict()), :colorbar))
+            return t[:marker][:colorbar]
+        end
+        # the colorbar goes beyond the right axis of a twin
+        pl = scatter(1:5; marker_z = 1:5)
+        plot!(twinx(pl), 10:10:50; ylabel = "right")
+        l = layout(pl)
+        @test colorbar(pl)[:x] > l[:xaxis1][:domain][2] + 30 / 600
+        @test l[:yaxis2][:title][:standoff] == 2
+        # also with the axis of the subplot itself
+        pl = scatter(1:5; marker_z = 1:5, ymirror = true)
+        l = layout(pl)
+        @test colorbar(pl)[:x] > l[:xaxis][:domain][2] + 5 / 600
+        # and the plot area leaves room for the colorbar of a twin
+        pl = plot(1:5)
+        scatter!(twinx(pl), 10:10:50; marker_z = 1:5)
+        l = layout(pl)
+        @test l[:xaxis1][:domain] == l[:xaxis2][:domain]
+        @test l[:xaxis1][:domain][2] < 0.8
+
+        # an outer legend on the right goes beyond the colorbar
+        for pos in (:outerright, :outertopright, :outerbottomright)
+            pl = heatmap(rand(3, 3); colorbar_title = "cb", legend = pos)
+            plot!(pl, 1:2; label = "line")
+            x = layout(pl)[:legend][:x]
+            @test x > PlotsBase.plotly_series(pl)[1][:colorbar][:x] + 80 / 600
+        end
+        # and beyond a right axis, here with wide tick labels
+        pl = plot(10_000:10_000:50_000; label = "a", legend = :outerright, ymirror = true, ylabel = "right")
+        l = layout(pl)
+        @test l[:legend][:x] > l[:xaxis][:domain][2] + 55 / 600
+        @test l[:yaxis][:title][:standoff] == 2
+        pl = plot(1:5; label = "a", legend = :outerright)
+        plot!(twinx(pl), 10:10:50; label = "b", ylabel = "right")
+        @test layout(pl)[:yaxis2][:title][:standoff] == 2
+    end
+
     @testset "Annotations on a log axis (#2604)" begin
         pl = plot([1, 10, 100], [1, 10, 1000]; xscale = :log10, yscale = :log10, series_annotations = ["a", "b", "c"])
         annotate!(pl, 10, 100, "d")
@@ -58,6 +153,12 @@ Sys.isunix() && with(:plotly) do
         @test (head[:ax], head[:ay], head[:x], head[:y]) == (2, 2, 3, 3)
         @test (tail[:ax], tail[:ay], tail[:x], tail[:y]) == (2, 2, 1, 1)
         @test only(arrows(plot(plot(1:2; arrow = true), plot(1:2))))[:axref] == "x"
+        # each head takes the color of the segment it ends
+        red, blue = "rgba(255, 0, 0, 1.000)", "rgba(0, 0, 255, 1.000)"
+        anns = arrows(quiver([1, 2], [1, 1]; quiver = ([1, 1], [1, 1]), line_z = [1, 2], c = cgrad([:red, :blue])))
+        @test [a[:arrowcolor] for a in anns] == [red, blue]
+        head, tail = arrows(plot(1:3; arrow = :both, line_z = [1, 3, 3], c = cgrad([:red, :blue])))
+        @test head[:arrowcolor] == blue && tail[:arrowcolor] == red
     end
 
     @testset "Contours" begin
@@ -237,12 +338,11 @@ Sys.isunix() && with(:plotly) do
             pl = plot(1:2; label = "a", legend = pos)
             PlotsBase.prepare_output(pl)
             leg = PlotsBase.plotly_layout(pl)[:legend]
-            (x0, x1), _ = PlotsBase.Plotly.plotly_domain(pl[1])
-            @test leg[:xanchor] in ("left", "center", "right") && leg[:yanchor] in ("top", "middle", "bottom")
-            @test leg[:xanchor] == (leg[:x] > x1 ? "left" : leg[:x] < x0 ? "right" : "center")
+            (x0, x1), (y0, y1) = PlotsBase.Plotly.plotly_domain(pl[1])
+            @test leg[:x] < x0 || leg[:x] > x1 || leg[:y] < y0 || leg[:y] > y1
         end
         # a legend placed by its angle
-        @test PlotsBase.plotly_layout(plot(1:2; label = "a", legend = (0, :outer)))[:legend][:xanchor] == "left"
+        @test PlotsBase.plotly_layout(plot(1:2; label = "a", legend = (0, :outer)))[:legend][:xanchor] == "right"
         @test PlotsBase.plotly_layout(plot(1:2; label = "a", legend = 180))[:legend][:xanchor] == "left"
     end
 
@@ -267,6 +367,13 @@ Sys.isunix() && with(:plotly) do
 
     @testset "Guide that is not a string (#3569)" begin
         @test PlotsBase.plotly_layout(plot(1:3; ylabel = true))[:yaxis][:title] == "true"
+    end
+
+    @testset "An x guide stays by its tick labels (#4046)" begin
+        layout = PlotsBase.plotly_layout(plot(1:3; xlabel = "x", ylabel = "y"))
+        @test (layout[:xaxis][:title][:text], layout[:xaxis][:title][:standoff]) == ("x", 2)
+        @test layout[:yaxis][:title] == "y"
+        @test PlotsBase.plotly_layout(plot(1:3))[:xaxis][:title] == ""
     end
 
     @testset "Margins" begin
@@ -440,6 +547,47 @@ Sys.isunix() && with(:plotly) do
         @test angularaxis[:direction] == "clockwise"
     end
 
+    @testset "Polar plots apply the axis settings" begin
+        function polar_layout(pl, key = :polar)
+            PlotsBase.prepare_output(pl)
+            return PlotsBase.plotly_layout(pl)[key]
+        end
+        pl = plot(
+            1:5; proj = :polar, ylims = (0, 8), yticks = [2, 6], xticks = ([0, π / 2], ["a", "b"]),
+            grid = false, tickfontsize = 10,
+        )
+        polar = polar_layout(pl)
+        @test !any(k -> haskey(PlotsBase.plotly_layout(pl), k), (:angularaxis, :radialaxis))
+        angularaxis, radialaxis = polar[:angularaxis], polar[:radialaxis]
+        @test angularaxis[:tickvals] == [0, 90]
+        @test angularaxis[:ticktext] == ["a", "b"]
+        @test !haskey(angularaxis, :range)
+        @test radialaxis[:range] == (0, 8)
+        @test radialaxis[:tickvals] == [2, 6]
+        @test angularaxis[:tickfont][:size] == radialaxis[:tickfont][:size] == 14
+        @test !angularaxis[:showgrid] && !radialaxis[:showgrid]
+
+        polar = polar_layout(plot(1:5; proj = :polar))
+        @test !haskey(polar[:angularaxis], :tickvals)
+        @test polar[:angularaxis][:showgrid] && polar[:radialaxis][:showgrid]
+
+        polar = polar_layout(plot(1:5; proj = :polar, ticks = (max = 0,)))
+        @test isempty(polar[:angularaxis][:tickvals])
+
+        polar = polar_layout(plot(1:5; proj = :polar, xticks = [0, π / 2], yflip = true, showaxis = false))
+        @test polar[:angularaxis][:ticktext] == ["0°", "90°"]
+        @test first(polar[:radialaxis][:range]) > last(polar[:radialaxis][:range])
+        @test !polar[:radialaxis][:showline] && !polar[:radialaxis][:showticklabels]
+
+        polar = polar_layout(plot(1:5; proj = :polar, xflip = true, ticks = :native))
+        @test polar[:angularaxis][:direction] == "clockwise"
+        polar = polar_layout(plot(1:5; proj = :polar, flip = true, ticks = :native))
+        @test polar[:radialaxis][:autorange] == "reversed" && !haskey(polar[:angularaxis], :autorange)
+
+        polar = polar_layout(plot(plot(), plot(1:5; proj = :polar, ylims = (0, 8))), :polar2)
+        @test polar[:radialaxis][:range] == (0, 8)
+    end
+
     @testset "Polar subplot domain (#2963)" begin
         pl = plot(plot(), plot(1:5, proj = :polar))
         PlotsBase.prepare_output(pl)
@@ -452,6 +600,20 @@ Sys.isunix() && with(:plotly) do
         trace = only(filter(t -> t[:type] == :scatterpolar, PlotsBase.plotly_series(pl)))
         @test trace[:subplot] == "polar"
         @test PlotsBase.plotly_layout(pl)[:polar][:domain][:x][2] < 0.6
+    end
+
+    @testset "The colorbar trace of a polar subplot is on it" begin
+        θ = 0:0.1:2π
+        pl = plot(
+            heatmap([1 2; 3 4]),
+            scatter(θ, sin.(θ); proj = :polar, marker_z = θ),
+            plot(θ, sin.(θ); proj = :polar, line_z = θ),
+            plot(θ, sin.(θ); proj = :polar, fill_z = θ, fill = 0),
+        )
+        PlotsBase.prepare_output(pl)
+        traces = PlotsBase.plotly_series(pl)[2:end]
+        @test all(t -> t[:type] in (:scatterpolar, "scatterpolar"), traces)
+        @test unique(t[:subplot] for t in traces) == ["polar2", "polar3", "polar4"]
     end
 
     @testset "Surface with mismatched arrays" begin
@@ -530,10 +692,41 @@ Sys.isunix() && with(:plotly) do
         @test first.(cs(cgrad(:viridis, 3; categorical = true))) ≈ [0, 1 / 3, 1 / 3, 2 / 3, 2 / 3, 1]
     end
 
+    @testset "Error bars without caps (#2156)" begin
+        @test all(s -> s[:mode] == "lines", PlotsBase.plotly_series(plot(1:3; xerror = 0.3, errorbar_capsize = 0)))
+    end
+
+    @testset "Heatmap given the edges of its cells" begin
+        s = only(PlotsBase.plotly_series(heatmap(0:3, 0:2, rand(2, 3))))
+        @test s[:x] == 0:3 && s[:y] == 0:2
+    end
+
+    @testset "Heatmap colored between the centers of its cells (#2857)" begin
+        @test only(PlotsBase.plotly_series(heatmap(rand(2, 3); interpolate = true)))[:zsmooth] == "best"
+        @test !haskey(only(PlotsBase.plotly_series(heatmap(rand(2, 3)))), :zsmooth)
+    end
+
     @testset "mesh3d connections that do not fit" begin
         mesh(c) = PlotsBase.plotly_series(mesh3d([0, 1, 0], [0, 0, 1], [0, 0, 0]; connections = c))
         @test_throws "equally sized arrays" mesh(([0], [1, 2], [2]))
         @test_throws "has to be either" mesh("x")
+        # a color for each polygon, given to its triangles
+        s = only(PlotsBase.plotly_series(mesh3d([0, 1, 1, 0, 2], [0, 0, 1, 1, 0], zeros(5); connections = [(1, 2, 3, 4), (2, 5, 3)], fillcolor = [:red, :blue])))
+        @test s[:facecolor] == ["rgba(255, 0, 0, 1.000)", "rgba(255, 0, 0, 1.000)", "rgba(0, 0, 255, 1.000)"]
+    end
+
+    @testset "mesh3d with a value for each vertex (#3480)" begin
+        mesh(fill_z; kw...) = only(PlotsBase.plotly_series(mesh3d([0, 1, 1, 0, 2], [0, 0, 1, 1, 0], zeros(5); fill_z, kw...)))
+        for connections in (nothing, [(1, 2, 3, 4), (2, 5, 3)], ([0, 0, 1], [1, 2, 4], [2, 3, 2]))
+            s = mesh(1:5; connections)
+            @test s[:intensity] == 1:5
+            @test s[:intensitymode] == "vertex"
+        end
+        # as many values as faces color the faces
+        s = mesh([1, 2]; connections = [(1, 2, 3, 4), (2, 5, 3)])
+        @test (s[:intensity], s[:intensitymode]) == ([1, 1, 2], "cell")
+        s = mesh(1:5; connections = ([0, 0, 0, 1, 1], [1, 2, 3, 2, 4], [2, 3, 1, 3, 2]))
+        @test (s[:intensity], s[:intensitymode]) == (1:5, "cell")
     end
 
     @testset "z values color a surface, or get a colorbar series" begin
@@ -578,5 +771,87 @@ end
         # a series colored by its values gets an extra trace for its colorbar
         @test length(PlotsBase.plotly_series(plot(1:3; line_z = 1:3))) == 3
         @test length(PlotsBase.plotly_series(plot(Shape([0, 1, 1], [0, 0, 1]); fill_z = 1))) == 2
+    end
+end
+
+@testset "Plotly labels contour levels with their values for texts (#4531)" begin
+    with(:plotly) do
+        pl = contour(1:3, 1:3, (x, y) -> x + y; contour_labels = l -> "z=$l")
+        @test first(PlotsBase.plotly_series(pl))[:contours][:showlabels]
+    end
+end
+
+@testset "Plotly flips axes with native ticks" begin
+    with(:plotly) do
+        layout(pl) = (PlotsBase.prepare_output(pl); PlotsBase.plotly_layout(pl))
+        l = layout(plot(1:3; ticks = :native, flip = true))
+        for k in (:xaxis, :yaxis)
+            @test l[k][:autorange] == "reversed" && !haskey(l[k], :range)
+        end
+        # given limits are a range, which is reversed itself
+        ax = layout(plot(1:3; xticks = :native, xlims = (0, 4), xflip = true))[:xaxis]
+        @test ax[:range] == (4, 0) || ax[:range] == [4, 0]
+        @test !haskey(ax, :autorange)
+        @test layout(plot3d(1:3, 1:3, 1:3; ticks = :native, zflip = true))[:scene][:zaxis][:autorange] == "reversed"
+    end
+end
+
+@testset "Plotly draws ln and log2 axes as log axes" begin
+    with(:plotly) do
+        for (scale, base) in ((:ln, ℯ), (:log2, 2))
+            pl = plot([1, base^4], [1, base^4]; scale, lims = (1, base^4), annotations = (base, base, "a"))
+            lay = PlotsBase.plotly_layout(pl)
+            for ax in (lay[:xaxis], lay[:yaxis])
+                @test ax[:type] == "log"
+                @test collect(ax[:range]) ≈ [0, 4log10(base)]
+            end
+            @test lay[:annotations][end][:x] ≈ log10(base)
+        end
+    end
+end
+
+Sys.isunix() && with(:plotly) do
+    @testset "`scaling` by category (#2811)" begin
+        dicts(; kw...) = begin
+            pl = plot(1:3; lw = 2, title = "t", xguide = "x", label = "l", grid = true, kw...)
+            scatter!(pl, 1:3; ms = 5, msw = 1)
+            PlotsBase._update_plot_object(pl)
+            PlotsBase.prepare_output(pl)
+            PlotsBase.plotly_series(pl), PlotsBase.plotly_layout(pl)
+        end
+        series, layout = dicts()
+        @test dicts(; scaling = (fonts = 1, lines = 1, markers = 1)) == (series, layout)
+        @test !haskey(layout[:xaxis], :linewidth) && !haskey(layout[:xaxis], :zerolinewidth)
+
+        s, l = dicts(; scaling = (fonts = 2,))
+        @test l[:xaxis][:tickfont][:size] == 2layout[:xaxis][:tickfont][:size]
+        @test l[:legend][:font][:size] == 2layout[:legend][:font][:size]
+        @test l[:annotations][1][:font][:size] ≈ 2layout[:annotations][1][:font][:size] atol = 1
+        @test s[1][:line][:width] == 2 && s[2][:marker][:size] == series[2][:marker][:size]
+        @test s[1][:colorbar][:tickfont][:size] == 2series[1][:colorbar][:tickfont][:size]
+
+        s, l = dicts(; scaling = (lines = 3,))
+        @test s[1][:line][:width] == 6 && s[2][:marker][:line][:width] == 3
+        @test l[:xaxis][:linewidth] == 3 && l[:xaxis][:tickwidth] == 3 && l[:legend][:borderwidth] == 3
+        @test l[:xaxis][:gridwidth] == 3layout[:xaxis][:gridwidth]
+
+        s, l = dicts(; scaling = (markers = 2,))
+        @test s[2][:marker][:size] == 2series[2][:marker][:size] && l == layout
+    end
+end
+
+@testset "Plotly fills shapes and paths on polar plots" begin
+    with(:plotly) do
+        traces(args...; kw...) = PlotsBase.plotly_series(plot(args...; proj = :polar, fillcolor = :viridis, clims = (0, 3), kw...))
+        fills(t) = filter(d -> haskey(d, :fill), t)
+        color = [PlotsBase.rgba_string(cgrad(:viridis)[2 / 3])]
+
+        t = fills(traces(Shape([0, 1, 1], [0, 0.5, 1]); fill_z = 2))
+        @test [d[:fill] for d in t] == ["toself"] && [d[:fillcolor] for d in t] == color
+
+        # the outline goes back through the fill range
+        t = fills(traces([0, 1, 2], [1, 1, 1]; fill = 0, fill_z = 2))
+        @test [d[:fill] for d in t] == ["toself"] && [d[:fillcolor] for d in t] == color
+        @test t[1][:r] == [0, 0, 0, 1, 1, 1]
     end
 end

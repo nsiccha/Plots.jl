@@ -83,7 +83,7 @@ These are the dispatch signatures for each type (note that most of these can acc
 @recipe function f(::Type{Val{:myseriesrecipename}}, x, y, z; ...) end
 ```
 - These are the last calls to happen.  Each backend will support a short list of series types (`path`, `shape`, `histogram`, etc).  If a series type is natively supported, processing is passed (delegated) to the backend.  If a series type is **not** natively supported by the backend, we attempt to call a "series recipe".
-- Note: If there's no series recipe defined, and the backend doesn't support it, you'll see an error like: `ERROR: The backend must not support the series type Val{:hi}, and there isn't a series recipe defined.`
+- Note: If there's no series recipe defined, and the backend doesn't support it, you'll see an error like: ``ERROR: The series type Val{:hi} is not natively supported by the backend (`is_seriestype_supported` is false for it), and no series recipe is defined for it.``
 - Note: You must have the `x, y, z` included in the signature, or it won't be processed as a series type!!
 
 ## Recipe Syntax/Rules
@@ -118,6 +118,9 @@ There are a few important things to know, after which recipes boil down to updat
 
 !!! compat "RecipesBase 0.9"
     Use of the `return` keyword in a recipe requires at least  RecipesBase 0.9.
+
+In the REPL, TAB after `plot(` or `plot!(` lists the recipes which take the arguments typed so far, along with the
+methods of `plot`. To find the recipes of one type, use `methodswith(MyType, RecipesBase.apply_recipe)`.
 
 Breaking down the example:
 
@@ -178,6 +181,33 @@ Here a call to `plot(MyType())` will apply these recipes in order; first mapping
 
 ```@example recipes
 plot(MyType())
+```
+
+Each `@series` block adds a series to the plot, so one recipe can overlay several, like data and a fitted line.
+A block starts from the attributes set before it, and what is set inside it applies to its series only.
+
+```@example recipes
+struct LineFit
+    x::Vector{Float64}
+    y::Vector{Float64}
+end
+
+@recipe function f(fit::LineFit)
+    a, b = [one.(fit.x) fit.x] \ fit.y
+    legend_position --> :topleft  # for both series
+    @series begin
+        seriestype := :scatter
+        label := "data"
+        fit.x, fit.y
+    end
+    @series begin
+        seriestype := :path
+        label := "fit"
+        fit.x, a .+ b .* fit.x
+    end
+end
+
+plot(LineFit(1:10, (1:10) .+ randn(10)))
 ```
 
 ---

@@ -8,9 +8,13 @@ using ImageMagick
 using StableRNGs
 using Logging
 using Graphs
+using Multigraphs
+using SimpleWeightedGraphs
 using Plots
 using Test
 using Gtk  # for popup
+
+println('='^20 * " GraphRecipes " * '='^20)
 
 const PlotsBase = Plots.PlotsBase
 
@@ -94,6 +98,30 @@ end
         end
     end
 
+    # github.com/JuliaPlots/Plots.jl/issues/5250
+    @testset "multigraph" begin
+        for (g, loops) in ((Multigraph(3), 0), (DiMultigraph(3), 2))
+            add_edge!(g, 1, 2, 2)
+            add_edge!(g, 2, 3)
+            loops > 0 && add_edge!(g, 3, 3, loops)
+            s, d, w = GraphRecipes.get_source_destiny_weight(g)
+            @test s == [1, 1, 2, 3, 3][1:(3 + loops)]
+            @test d == [2, 2, 3, 3, 3][1:(3 + loops)]
+            @test all(w .≈ 1)
+            pl = graphplot(g; warn_on_unsupported = false)
+            @test count(s -> s[:seriestype] ≡ :path, pl.series_list) == 3 + loops
+        end
+    end
+
+    # github.com/JuliaPlots/Plots.jl/issues/5243
+    @testset "weights of a graph" begin
+        g = SimpleWeightedDiGraph([1, 2, 2], [2, 1, 3], [2.0, 5.0, 3.0])
+        @test GraphRecipes.get_source_destiny_weight(g) == ([1, 2, 2], [2, 1, 3], [2.0, 5.0, 3.0])
+        pl = graphplot(g; edgewidth = (s, d, w) -> w)
+        @test [s[:linewidth] for s in pl.series_list if s[:seriestype] ≡ :path] == [2, 5, 3]
+        @test GraphRecipes.get_source_destiny_weight(path_digraph(3))[3] == [1.0, 1.0]
+    end
+
     # github.com/JuliaPlots/Plots.jl/issues/5196
     @testset "no edges" begin
         nodes(pl) = only(s for s in pl.series_list if s[:seriestype] ≡ :scatter)[:x]
@@ -102,6 +130,23 @@ end
             @test length(nodes(graphplot(SimpleGraph(n)))) == n
             @test all(isfinite, nodes(graphplot(SimpleGraph(n))))
         end
+    end
+
+    # github.com/JuliaPlots/Plots.jl/issues/5251
+    @testset "edge attributes" begin
+        A = [0 1 1; 1 0 1; 1 1 0]
+        paths(key; kw...) = [s[key] for s in graphplot(A; kw...).series_list if s[:seriestype] ≡ :path]
+        colors = PlotsBase.plot_color.([:red, :green, :blue])
+        red = first(colors)
+        @test paths(:linecolor; edgecolor = colors) == colors
+        @test paths(:linecolor; edgecolor = permutedims(colors)) == colors
+        @test paths(:linewidth; edgewidth = [1, 2, 3]) == [1, 2, 3]
+        @test paths(:linestyle; edgestyle = [:dash, :dot, :solid]) == [:dash, :dot, :solid]
+        @test paths(:line_z; edge_z = [1, 2, 3]) == [1, 2, 3]
+        @test paths(:linecolor; edgecolor = colorant"red") == fill(red, 3)
+        @test paths(:linewidth; edgewidth = 3) == [3, 3, 3]
+        @test paths(:linecolor; edgecolor = [red]) == fill(red, 3)
+        @test_throws "got 2 values for 3 edges" graphplot(A; edgecolor = colors[1:2])
     end
 
     @testset "stress" begin
@@ -205,6 +250,73 @@ end
         struct Leaf5239 end
         AbstractTrees.children(::Leaf5239) = ()
         @test plot(TreePlot(Leaf5239())) isa PlotsBase.Plot
+    end
+
+    @testset "names over several lines" begin
+        extent(str) = GraphRecipes.annotation_extent(Dict(), (0, 0, str, 1))
+        @test extent("abcdefghij\nab\nabc")[1] == extent("abcdefghij")[1]
+        @test extent("abcdefghij\nab\nabc")[2] ≈ 3extent("abcdefghij")[2]
+        # round nodes only take the width
+        @test extent("a\nb\nc")[1][2] ≈ 1.3extent("a\nb\nc")[2][2]
+    end
+
+    @testset "`size = :auto`" begin
+        g = [0 1 1; 1 0 1; 1 1 0]
+        for size in (:auto, (800, :auto), (:auto, 400))
+            p = graphplot(g; names = ["a", "b", "c"], edgelabel = Dict((1, 2) => "x"), size)
+            @test p isa PlotsBase.Plot
+        end
+        @test GraphRecipes.annotation_extent(Dict(:size => (1200, :auto)), (0, 0, "a", 10)) ==
+            GraphRecipes.annotation_extent(Dict(:size => (1200, 400)), (0, 0, "a", 10))
+    end
+
+    @testset "width of a label" begin
+        width(str, p = Dict()) = GraphRecipes.annotation_extent(p, (0, 0, str, 1))[1][2]
+        @test width("mmmmmm") > width("aaaaaa")
+        @test width("AAAAAA") > width("aaaaaa")
+        @test width("字字字字") > width("aaaa")
+        @test width("iiiiii") == width("aaaaaa") == width("123456")
+        wide = Dict(:size => (1200, 400), :aspect_ratio => 1)
+        @test width("abc", wide) ≈ width("abc")
+        @test width("abc", Dict(:size => (1200, 400), :aspect_ratio => :none)) ≈ width("abc") / 2
+        height(p) = GraphRecipes.annotation_extent(p, (0, 0, "abc", 1))[2][2]
+        @test height(Dict(:size => (400, 1200))) ≈ height(Dict())
+    end
+
+    @testset "limits take in the named nodes" begin
+        name = "a name too long for the margin"
+        kw = (names = [name, "b"], x = [0.0, 1.0], y = [0.0, 1.0], nodeshape = :rect, curves = false)
+        p = graphplot(path_graph(2); kw...)
+        left = minimum(minimum(filter(isfinite, s[:x])) for s in p[1].series_list if s[:seriestype] ≡ :shape)
+        @test PlotsBase.xlims(p[1])[1] < left
+        # limits given are kept, and those around nodes that fit are not changed
+        @test PlotsBase.xlims(graphplot(path_graph(2); kw..., xlims = (-0.1, 1.1))[1]) == (-0.1, 1.1)
+        @test all(PlotsBase.xlims(graphplot(path_graph(2); kw..., names = ["a", "b"])[1]) .≈ (-0.2, 1.2))
+    end
+
+    @testset "node boxes follow the limits" begin
+        # widths of the boxes, and the span of the y axis which sets the scale of this plot
+        function boxes(; kw...)
+            p = graphplot(
+                [0 1 1; 1 0 1; 1 1 0]; names = ["AAAAAAAAAAA", "iiiiiiiiiiiii", "c"],
+                nodeshape = :rect, rng = StableRNG(1), kw...,
+            )
+            lo, hi = PlotsBase.ylims(p[1])
+            return [-(reverse(extrema(filter(isfinite, s[:x])))...) for s in p[1].series_list if s[:seriestype] ≡ :shape], hi - lo
+        end
+        relative(; kw...) = ((w, span) = boxes(; kw...); w ./ span)
+        @test length(relative()) == 3
+        @test relative(axis_buffer = 1.0) ≈ relative()
+        @test relative(ylims = (-1, 2)) ≈ relative()
+        # they only grow, and `nodesize` stays relative to positions which were given
+        @test boxes(axis_buffer = 0.0)[1] ≈ boxes()[1]
+        given = (x = [0.0, 10.0, 5.0], y = [0.0, 0.0, 10.0])
+        @test boxes(; given..., axis_buffer = 1.0)[1] ≈ boxes(; given...)[1]
+        # limits left to the backend keep the size
+        for lims in (:auto, (:auto, 2), (-2, Inf))
+            @test GraphRecipes.annotation_extent(Dict(:xlims => lims), (0, 0, "a", 1)) ==
+                GraphRecipes.annotation_extent(Dict(), (0, 0, "a", 1))
+        end
     end
 
     @testset "5287" begin
@@ -341,6 +453,25 @@ cd(joinpath(@__DIR__, "..", "..", "assets", "GraphRecipes")) do
 
     @testset "README" begin
         @plottest julia_logo_pun() "readme_julia_logo_pun.png" popup = !isci() tol = itol()
+    end
+end
+
+@testset "curved edges between the same nodes" begin
+    with(:gr) do
+        paths(pl) = filter(s -> s[:seriestype] ≡ :path, pl.series_list)
+
+        pl = graphplot([1, 2], [2, 1]; x = [0.0, 0.0], y = [0.0, 1.0])
+        left, right = sort(paths(pl); by = s -> sum(s[:x]))
+        @test maximum(left[:x]) < 0.01 && minimum(left[:x]) < -0.04
+        @test minimum(right[:x]) > -0.01 && maximum(right[:x]) > 0.04
+
+        kw = (x = [0.0, 1.0], y = [0.0, 0.0], curvature_scalar = 0.08)
+        pl = graphplot(fill(1, 5), fill(2, 5); kw...)
+        lowest = minimum(s -> minimum(s[:y]), paths(pl))
+        @test PlotsBase.ylims(pl[1])[1] < lowest
+
+        pl = graphplot(fill(1, 5), fill(2, 5); ylims = (-0.1, 0.1), kw...)
+        @test PlotsBase.ylims(pl[1]) == (-0.1, 0.1)
     end
 end
 

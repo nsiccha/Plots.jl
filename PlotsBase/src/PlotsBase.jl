@@ -32,6 +32,7 @@ import Contour
 import JLFzf
 import JSON
 import Pkg
+import Zlib_jll
 
 Reexport.@reexport using RecipesBase
 Reexport.@reexport using PlotThemes
@@ -146,8 +147,10 @@ include("DataSeries.jl")
 using .DataSeries
 include("Subplots.jl")
 using .Subplots
+import .Subplots: is_plot_text
 include("Axes.jl")
 using .Axes
+import .Axes: _shown
 include("Surfaces.jl")
 using .Surfaces
 include("Colorbars.jl")

@@ -37,14 +37,39 @@ end
 formatter_ticks(::typeof(RecipesPipeline.datetimeformatter), amin, amax) =
     optimize_datetime_ticks(amin, amax; k_min = 2, k_max = 4)
 
-function optimal_ticks_and_labels(ticks, alims, scale, formatter)
+# calendar ticks with a number of them in `lo:hi`, the closest to `ideal`, or `nothing`
+function counted_date_ticks(formatter, amin, amax, (lo, ideal, hi))
+    ms = formatter ≡ RecipesPipeline.dateformatter ? 864.0e5 : 1.0
+    best = nothing
+    for k_min in unique((2, max(lo, 2))), k_max in 1:hi
+        ticks, labels = optimize_datetime_ticks(ms * amin, ms * amax; k_min, k_max)
+        lo ≤ length(ticks) ≤ hi || continue
+        if best ≡ nothing || abs(length(ticks) - ideal) < abs(length(first(best)) - ideal)
+            best = ticks / ms, labels
+        end
+    end
+    return best
+end
+
+function optimal_ticks_and_labels(ticks, alims, scale, formatter, widen = false)
     amin, amax = alims
     typeformatter = formatter isa TypedFormatter ? formatter.type.formatter : formatter
 
     # scale the limits
     sf, invsf, noop = scale_inverse_scale_func(scale)
 
-    if ticks ≡ nothing && noop && (tl = formatter_ticks(typeformatter, amin, amax)) ≢ nothing
+    counts = ticks isa NamedTuple ? Ticks.tick_counts(ticks, scale) : nothing
+    calendar = counts ≢ nothing && counts[2] > 1 &&
+        typeformatter in (RecipesPipeline.dateformatter, RecipesPipeline.datetimeformatter)
+
+    tl = if !noop
+        nothing
+    elseif ticks ≡ nothing
+        formatter_ticks(typeformatter, amin, amax)
+    elseif calendar
+        counted_date_ticks(typeformatter, amin, amax, counts)
+    end
+    if tl ≢ nothing
         ticks, labels = tl
         return ticks, formatter isa TypedFormatter ? get_labels(formatter, ticks, scale) : labels
     end
@@ -53,27 +78,46 @@ function optimal_ticks_and_labels(ticks, alims, scale, formatter)
     isfinite(amin) && isfinite(amax) || return Float64[], String[]
 
     # get a list of well-laid-out ticks
-    scaled_ticks = if ticks ≡ nothing
+    scaled_ticks = if ticks ≡ nothing || counts ≢ nothing
+        # `:offset` places round ticks on what it leaves of the limits
+        shift = formatter ≡ :offset && noop ? first(tick_offset((amin, amax))) : 0.0
+        lo, hi = sf(amin) - shift, sf(amax) - shift
         # `optimize_ticks` finds no ticks for limits below about 1e-15 (#3830)
-        a = max(abs(sf(amin)), abs(sf(amax)))
+        a = max(abs(lo), abs(hi))
         m = 0 < a < 1.0e-10 ? exp10(floor(log10(a))) : 1.0
-        optimize_ticks(
-            sf(amin) / m,
-            sf(amax) / m;
-            k_min = scale ∈ _log_scales ? 2 : 4, # minimum number of ticks
-            k_max = 8, # maximum number of ticks
-            scale,
-        ) |> first |> t -> t .* m
+        t = if counts ≡ nothing
+            optimize_ticks(
+                lo / m,
+                hi / m;
+                k_min = scale ∈ _log_scales ? 2 : 4, # minimum number of ticks
+                k_max = 8, # maximum number of ticks
+                scale,
+            ) |> first
+        else
+            Ticks.optimize_counted_ticks(lo / m, hi / m, counts...; scale)
+        end
+        iszero(shift) ? t .* m : unique(t .* m .+ shift)
     elseif typeof(ticks) <: Int
-        # NOTE: `axis_limits` expands the limits to the span returned here
-        optimize_int_ticks(sf(amin), sf(amax), ticks; scale) |> first
+        # NOTE: with `widen`, `axis_limits` expands the limits to the span returned here
+        optimize_int_ticks(sf(amin), sf(amax), ticks; scale, widen) |> first
     else
         map(sf, filter(t -> amin ≤ t ≤ amax, ticks))
     end
     unscaled_ticks = noop ? scaled_ticks : map(invsf, scaled_ticks)
+    label_ticks = scaled_ticks
+    if counts ≢ nothing
+        # an end tick is not to fall outside the limits by rounding
+        unscaled_ticks = clamp.(unscaled_ticks, amin, amax)
+        # evenly spaced ticks would be labelled with all their digits
+        if length(scaled_ticks) > 1 && 0 < (step = scaled_ticks[2] - scaled_ticks[1]) < Inf
+            # whole days once ticks are far enough apart for the difference not to show
+            days = typeformatter ≡ RecipesPipeline.dateformatter && step ≥ 10
+            label_ticks = round.(scaled_ticks; digits = days ? 0 : max(0, 2 - floor(Int, log10(step))))
+        end
+    end
 
     labels::Vector{String} = if any(isfinite, unscaled_ticks)
-        get_labels(formatter, scaled_ticks, scale)
+        get_labels(formatter, label_ticks, scale)
     else
         String[]  # no finite ticks to show...
     end
@@ -83,7 +127,7 @@ end
 
 # a formatter given as a function labels the discrete values too
 discrete_labels(dvals, formatter::Function) = map(string ∘ formatter, dvals)
-discrete_labels(dvals, formatter) = string.(dvals)
+discrete_labels(dvals, formatter) = formatter ≡ :none ? fill("", length(dvals)) : string.(dvals)
 
 Commons.get_ticks(ticks::Symbol, cvals::T, dvals, alims, scale, formatter) where {T} =
 if ticks ≡ :none
@@ -103,9 +147,17 @@ end
 
 Commons.get_ticks(ticks::AVec, cvals, dvals, args...) =
     optimal_ticks_and_labels(ticks, args...)
-Commons.get_ticks(ticks::Int, cvals, dvals, alims, scale, formatter) =
+Commons.get_ticks(ticks::NamedTuple, cvals, dvals, alims, scale, formatter) =
 if isempty(dvals)
     optimal_ticks_and_labels(ticks, alims, scale, formatter)
+else
+    lo, ideal, hi = Ticks.tick_counts(ticks, scale)
+    n = haskey(ticks, :ideal) || haskey(ticks, :exact) ? ideal : clamp(length(dvals), lo, hi)
+    Commons.get_ticks(min(n, length(dvals)), cvals, dvals, alims, scale, formatter)
+end
+Commons.get_ticks(ticks::Int, cvals, dvals, alims, scale, formatter, widen = false) =
+if isempty(dvals)
+    optimal_ticks_and_labels(ticks, alims, scale, formatter, widen)
 else
     n = length(dvals)
     rng = if ticks > 1
@@ -116,19 +168,95 @@ else
     cvals[rng], discrete_labels(dvals[rng], formatter)
 end
 
+# the ticks of the angle axis of a polar plot: angles in radians labelled in degrees, a count of them dividing the turn
+function polar_angle_ticks(ticks, formatter)
+    vals, labs = if ticks isa Tuple
+        ticks
+    else
+        vals = if ticks isa AVec
+            ticks
+        elseif ticks isa NamedTuple || (ticks isa Integer && !(ticks isa Bool))
+            n = ticks isa Integer ? Int(ticks) : Ticks.tick_counts(ticks, :identity)[2]
+            (0:(n - 1)) .* (2π / n)
+        else
+            (0:7) .* (π / 4)
+        end
+        labs = if formatter isa Function
+            get_labels(formatter, vals, :identity)
+        elseif formatter ≡ :none
+            fill("", length(vals))
+        else
+            map(v -> replace(string(round(rad2deg(v); digits = 2) + 0.0), r"\.0$" => "") * "°", vals)
+        end
+        collect(vals), labs
+    end
+    # a full turn lands on the first tick again
+    keep = unique(i -> round.(Int, 1.0e6 .* sincos(vals[i])), eachindex(vals))
+    return vals[keep], [_cycle(labs, i) for i in keep]
+end
+
 # the backend whose labels the ticks get, that of their plot rather than the current one
 const TICK_LABEL_BACKEND = ScopedValue{Union{Nothing, AbstractBackend}}(nothing)
 
 get_labels(formatter::Symbol, scaled_ticks, scale) =
 if formatter in (:auto, :plain, :scientific, :engineering)
     map(labelfunc(scale, something(TICK_LABEL_BACKEND[], backend())), Showoff.showoff(scaled_ticks, formatter))
+elseif formatter ≡ :si
+    map(si_label ∘ scale_inverse_scale_func(scale)[2], scaled_ticks)
 elseif formatter ≡ :latex
     map(
         l -> string("\$", replace(l, '×' => "\\times"), "\$"),
         map(labelfunc_tex(scale), Showoff.showoff(scaled_ticks, :auto)),
     )
+elseif formatter ≡ :offset
+    scale ∈ _log_scales && return get_labels(:auto, scaled_ticks, scale)
+    offset, exponent = tick_offset(scaled_ticks)
+    values = (scaled_ticks .- offset) ./ exp10(exponent)
+    # drop the digits which are only rounding noise of the ticks
+    noise = 4 * Base.eps(float(maximum(abs, scaled_ticks; init = 0.0))) / exp10(exponent)
+    digits = noise > 0 ? clamp(floor(Int, -log10(noise)), 1, 12) : 12
+    get_labels(:plain, round.(values; digits), scale)
 elseif formatter ≡ :none
-    String[]
+    fill("", length(scaled_ticks))  # empty labels, a backend labels the ticks given none
+else
+    throw(ArgumentError("Unknown formatter `:$formatter`, choose from `:auto`, `:plain`, `:scientific`, `:engineering`, `:si`, `:offset`, `:latex` and `:none`, or give a function"))
+end
+
+# the offset and the power of ten which `formatter = :offset` takes out of the tick labels
+function tick_offset(ticks)
+    vals = filter(isfinite, ticks)
+    isempty(vals) && return 0.0, 0
+    lo, hi = extrema(vals)
+    offset = 0.0
+    if lo < hi && (lo > 0 || hi < 0)
+        m = exp10(ceil(Int, log10(hi - lo)))
+        common = trunc((lo > 0 ? lo : hi) / m)
+        # only worth it when it saves digits
+        abs(common) ≥ 1000 && (offset = round(common * m; sigdigits = 15))
+    end
+    largest = maximum(v -> abs(v - offset), vals)
+    exponent = largest > 0 ? floor(Int, log10(largest)) : 0
+    return offset, abs(exponent) < 4 ? 0 : exponent
+end
+
+# what was taken out of the tick labels, as `×1e-8 +10`, to be written with the guide
+function tick_offset_note(sp, axis)
+    (axis[:scale] ∈ _log_scales || !isempty(axis[:discrete_values]) || axis[:ticks] isa Tuple) && return ""
+    offset, exponent = tick_offset(first(get_ticks(sp, axis)))
+    number(x) = replace(string(x), r"\.0(?=$|e)" => "")
+    factor = exponent == 0 ? "" : "×1e$exponent"
+    shift = iszero(offset) ? "" : (offset > 0 ? "+" : "") * number(offset)
+    return join(filter(!isempty, [factor, shift]), " ")
+end
+
+const _si_prefixes = ("y", "z", "a", "f", "p", "n", "µ", "m", "", "k", "M", "G", "T", "P", "E", "Z", "Y")
+
+# a value with the SI prefix of its thousands, as `500µ` or `1.5k`
+function si_label(v)
+    v = round(v; sigdigits = 8)
+    (iszero(v) || !isfinite(v)) && return only(Showoff.showoff([v], :plain))
+    k = clamp(floor(Int, log10(abs(v)) / 3), -8, 8)
+    return only(Showoff.showoff([round(v / exp10(3k); sigdigits = 12)], :plain)) * _si_prefixes[k + 9]
 end
 
 function get_labels(formatter::Function, scaled_ticks, scale)
@@ -218,8 +346,9 @@ end
 
 discrete_value!(axis::Axis, dv) =
 if (cv_idx = get(axis[:discrete_map], dv, -1)) == -1
-    ex = axis[:extrema]
-    cv = NaNMath.max(0.5, ex.emax + 1)
+    # not from the extrema once there are categories, as bars reach beyond the last one
+    cvs = axis[:continuous_values]
+    cv = isempty(cvs) ? NaNMath.max(0.5, axis[:extrema].emax + 1) : maximum(cvs) + 1
     expand_extrema!(axis, cv)
     push!(axis[:discrete_values], dv)
     push!(axis[:continuous_values], cv)
@@ -599,3 +728,16 @@ function axis_drawing_info_3d(sp, letter)
         border_segments = border_segments,
     )
 end
+
+# a formula with `\\` row breaks, as `L"a \\ b"`, as one formula per line, for the backends that draw a line
+# break but not a formula row break
+function tex_rows(s::AbstractString)
+    (startswith(s, '$') && endswith(s, '$') && length(s) > 2 && occursin("\\\\", s)) || return s
+    body = replace(chop(s; head = 1, tail = 1), r"\\(?:begin|end)\{(?:split|aligned|gathered)\}" => "")
+    # matrices and the like need their rows, and `$a$ \\ $b$` is not one formula
+    occursin(r"\\begin|(?<!\\)\$", body) && return s
+    # `&` only aligns the rows
+    rows = (replace(strip(row), r"(?<!\\)&" => "", r"\s+" => " ") for row in split(body, "\\\\"))
+    return join(("\$" * row * "\$" for row in rows if !isempty(row)), '\n')
+end
+tex_rows(x) = x

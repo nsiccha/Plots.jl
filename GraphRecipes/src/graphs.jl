@@ -189,7 +189,9 @@ function get_source_destiny_weight(g::Graphs.AbstractGraph)
         push!(source, Graphs.src(e))
         push!(destiny, Graphs.dst(e))
     end
-    return get_source_destiny_weight(source, destiny)
+    w = Graphs.weights(g)
+    weights = [float(w[s, d]) for (s, d) in zip(source, destiny)]
+    return get_source_destiny_weight(source, destiny, weights)
 end
 
 get_adjacency_matrix(g::Graphs.AbstractGraph) = adjacency_matrix(g)
@@ -240,7 +242,7 @@ const graph_aliases = Dict(
     graphplot(g; kwargs...)
 
 Visualize the graph `g`, where `g` represents a graph via a matrix or a
-`Graphs.graph`.
+`Graphs.graph`. The weight `w` of an edge `s -> d` of a graph is `Graphs.weights(g)[s, d]`.
 ## Keyword arguments
 ```
 dim = 2  # 3 when z is given
@@ -282,6 +284,10 @@ edgecolor = :black
 edgestyle = :solid
 trim = false
 ```
+
+`edgecolor`, `edgewidth`, `edgestyle` and `edge_z` take a single value, a vector or row matrix with one value per
+edge (in the order of `Graphs.edges`, by source then destination for a matrix `g`), an `n × n` matrix whose `[s, d]`
+entry belongs to the edge `s -> d`, an `(s, d) => value` dictionary, or a function `(s, d, w) -> value`.
 
 See the [documentation](https://docs.juliaplots.org/stable/GraphRecipes/introduction/) for
 more details.
@@ -448,9 +454,13 @@ more details.
     # Since we do nodehapes manually, they only work with aspect_ratio=1.
     # TODO: rescale the nodeshapes based on the ranges of x,y,z.
     aspect_ratio --> 1
+    user_lims = haskey.(Ref(plotattributes), (:xlims, :ylims))
     if length(axis_buffer) == 1
         axis_buffer = fill(axis_buffer, dim)
     end
+
+    user_lims = haskey(plotattributes, :xlims), haskey(plotattributes, :ylims)
+    computed_layout = false
 
     # center and rescale to the widest of all dimensions
     if method ≡ :arcdiagram
@@ -460,7 +470,8 @@ more details.
         aspect_ratio --> :equal
     elseif !all(axis_buffer .< 0)  # negative buffers leave the limits alone
         xlims = ignorenan_extrema(x)
-        if method != :chorddiagram && numnothing > 0
+        computed_layout = method != :chorddiagram && numnothing > 0
+        if computed_layout
             x .-= mean(x)
             x /= _width(xlims)
             y .-= mean(y)
@@ -478,6 +489,8 @@ more details.
             zlims --> extrema_plus_buffer(z, axis_buffer[3])
         end
     end
+    # boxes follow the limits of a computed layout only, `nodesize` is relative to positions which were given
+    box_attributes = computed_layout ? plotattributes : filter(!in((:xlims, :ylims)) ∘ first, plotattributes)
     xyz = is3d ? (x, y, z) : (x, y)
     # Get the coordinates for the edges of the nodes.
     node_vec_vec_xy = []
@@ -500,7 +513,7 @@ more details.
                 ]
             else
                 annotation_extent(
-                    plotattributes,
+                    box_attributes,
                     (
                         x[i],
                         y[i],
@@ -551,7 +564,7 @@ more details.
                 push!(node_vec_vec_xy, nodeshape[node_number](x[i], y[i], nodewidth))
             else
                 error(
-                    "Unknown nodeshape: $(nodeshape[node_number]). Choose from :circle, ellipse, :hexagon, :rect or :rectangle or or a custom shape. Custom shapes can be passed as a function customshape such that customshape(x, y, nodeheight, nodewidth) -> nodeperimeter/ customshape(x, y, nodescale) -> nodeperimeter. nodeperimeter must be an array of 2-tuples, where each tuple is a corner of your custom shape, centered at (x, y) and with height nodeheight, width nodewidth or only a nodescale for symmetrically scaling shapes.",
+                    "Unknown nodeshape: $(nodeshape[node_number]). Choose from :circle, ellipse, :hexagon, :rect or :rectangle or a custom shape. Custom shapes can be passed as a function customshape such that customshape(x, y, nodewidth, nodeheight) -> nodeperimeter/ customshape(x, y, nodescale) -> nodeperimeter. nodeperimeter must be an array of 2-tuples, where each tuple is a corner of your custom shape, centered at (x, y) and with height nodeheight, width nodewidth or only a nodescale for symmetrically scaling shapes.",
                 )
             end
         end
@@ -687,7 +700,7 @@ more details.
                     push!(
                         edge_label_box_vertices_array,
                         annotation_extent(
-                            plotattributes,
+                            box_attributes,
                             (q..., edgelabel[key], 0.05fontsize),
                         ),
                     )
@@ -752,7 +765,7 @@ more details.
                         )
                         edge_label_box_vertices = (
                             annotation_extent(
-                                plotattributes,
+                                box_attributes,
                                 (
                                     q[1],
                                     q[2],
@@ -795,7 +808,7 @@ more details.
                     )
                     edge_label_box_vertices = (
                         annotation_extent(
-                            plotattributes,
+                            box_attributes,
                             (
                                 q[1],
                                 q[2],
@@ -913,7 +926,7 @@ more details.
                     ),
                 )
                 edge_label_box_vertices = annotation_extent(
-                    plotattributes,
+                    box_attributes,
                     (q..., edgelabel[(si, di, edge_has_been_seen[(si, di)])], 0.05fontsize),
                 )
                 if !any(isnan.(q))
@@ -928,6 +941,18 @@ more details.
         append!(edges_list[4], l_wg[.!isnan.(l_wg)])
     end
 
+    # several edges between two nodes can bow out further than the limits set from the nodes
+    if curves && !is3d && method ∉ (:tree, :buchheim, :arcdiagram, :chorddiagram) &&
+            !all(axis_buffer .< 0)
+        for (key, v, user) in zip((:xlims, :ylims), edges_list, user_lims)
+            (user || isempty(v)) && continue
+            lo, hi = plotattributes[key]
+            vmin, vmax = ignorenan_extrema(v)
+            pad = 0.05 * (hi - lo)
+            plotattributes[key] = (vmin < lo ? vmin - pad : lo, vmax > hi ? vmax + pad : hi)
+        end
+    end
+
     if is3d
         npts = curves ? 3 : 2
         edges_list = (
@@ -939,6 +964,16 @@ more details.
         # an edge has the points of its curve, which are more for one looping back in a tree
         stops = cumsum(edge_npoints)
         edges_list = map(v -> [v[(stop - len + 1):stop] for (stop, len) in zip(stops, edge_npoints)], edges_list[1:2])
+    end
+
+    # widen the limits set above where they would cut a named node, a chord diagram draws none
+    for (d, key) in enumerate((:xlims, :ylims))
+        (user_lims[d] || !haskey(plotattributes, key)) && continue
+        (isempty(names) || isempty(node_vec_vec_xy) || method ≡ :chorddiagram) && continue
+        lo, hi = plotattributes[key]
+        a, b = ignorenan_extrema([point[d] for node in node_vec_vec_xy for point in node])
+        pad = 0.01 * (hi - lo)
+        plotattributes[key] = (a < lo ? a - pad : lo, b > hi ? b + pad : hi)
     end
 
     @series begin

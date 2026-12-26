@@ -130,6 +130,11 @@ function expand_limits_to_ticks(amin, amax, n::Int, scale::Symbol)
     )
 end
 
+# whether `axis_limits` expands the limits to the ticks of `ticks = n`
+widens_to_ticks(axis) =
+    !(process_limits(axis[:lims], axis) isa Tuple) && !ispolar(axis.sps[1]) &&
+    (n = axis[:ticks]) isa Int && n > 0 && isempty(axis[:discrete_values])
+
 function Commons.axis_limits(
         sp,
         letter,
@@ -138,7 +143,7 @@ function Commons.axis_limits(
         expand_int_ticks = true,
     )
     axis = get_axis(sp, letter)
-    ex = axis[:extrema]
+    ex = fit_visible_extrema(sp, axis, letter)
     amin, amax = ex.emin, ex.emax
     lims = process_limits(axis[:lims], axis)
     lims ≡ nothing && warn_invalid_limits(axis[:lims], letter)
@@ -177,13 +182,8 @@ function Commons.axis_limits(
         end
     end
 
-    if expand_int_ticks &&
-            !has_user_lims &&
-            !ispolar(axis.sps[1]) &&
-            (n = axis[:ticks]) isa Int &&
-            n > 0 &&
-            isempty(axis[:discrete_values])
-        amin, amax = expand_limits_to_ticks(amin, amax, n, axis[:scale])
+    if expand_int_ticks && widens_to_ticks(axis)
+        amin, amax = expand_limits_to_ticks(amin, amax, axis[:ticks], axis[:scale])
     end
 
     if !has_user_lims && consider_aspect && letter in (:x, :y)
@@ -197,12 +197,77 @@ function Commons.axis_limits(
     return amin, amax
 end
 
+# the window of the other axis, when it has numeric limits and this axis has an `:auto` one
+function _visible_window(sp, axis, letter)
+    letter in (:x, :y) && length(axis.sps) == 1 && !ispolar(sp) || return nothing
+    lims = process_limits(axis[:lims], axis)
+    (lims ≡ :auto || (lims isa Tuple && :auto in lims)) || return nothing
+    oletter = letter ≡ :x ? :y : :x
+    oaxis = get_axis(sp, oletter)
+    olims = process_limits(oaxis[:lims], oaxis)
+    olims isa Tuple || return nothing
+    lo, hi = map(l -> l isa Real && isfinite(l) ? Float64(l) : NaN, olims)
+    (isnan(lo) && isnan(hi)) && return nothing
+    return oletter, isnan(lo) ? -Inf : lo, isnan(hi) ? Inf : hi
+end
+
+# the points inside `lo ≤ g ≤ hi`, and for a path the points where its segments cross the window edges
+function _clip_to_window(g, a, lo, hi, path)
+    gv, av = Float64[], Float64[]
+    for i in eachindex(g, a)
+        if lo ≤ g[i] ≤ hi
+            push!(gv, g[i]), push!(av, a[i])
+        end
+        path && i < lastindex(g) || continue
+        g1, g2 = g[i], g[i + 1]
+        for b in (lo, hi)
+            if min(g1, g2) < b < max(g1, g2)
+                push!(gv, b), push!(av, a[i] + (a[i + 1] - a[i]) * (b - g1) / (g2 - g1))
+            end
+        end
+    end
+    return gv, av
+end
+
+# the extrema of the points of paths, steps and scatters inside the window of the other axis (and of the segments
+# crossing it), the other series counting as a whole
+function fit_visible_extrema(sp, axis, letter)
+    win = _visible_window(sp, axis, letter)
+    (win ≡ nothing || RecipesPipeline.is3d(sp)) && return axis[:extrema]
+    oletter, lo, hi = win
+    saved = map(l -> get_axis(sp, l)[:extrema], (:x, :y, :z))
+    foreach(l -> get_axis(sp, l)[:extrema] = Extrema(), (:x, :y, :z))
+    try
+        for series in series_list(sp)
+            pa = series.plotattributes
+            st = pa[:seriestype]
+            x, y = pa[:x], pa[:y]
+            if st in (:path, :scatter, :steppre, :stepmid, :steppost) &&
+                    x isa AVec{<:Number} && y isa AVec{<:Number} && length(x) == length(y)
+                # a backend with native steps still has the given points
+                st in (:path, :scatter) || ((x, y) = PlotsBase.step_points(st, x, y))
+                g, a = letter ≡ :x ? (y, x) : (x, y)
+                gv, av = _clip_to_window(g, a, lo, hi, st ≢ :scatter)
+                pa = copy(pa)
+                pa[oletter], pa[letter] = gv, av
+            end
+            PlotsBase._expand_subplot_extrema(sp, pa, st)
+        end
+        return deepcopy(axis[:extrema])
+    finally
+        foreach((l, e) -> get_axis(sp, l)[:extrema] = e, (:x, :y, :z), saved)
+    end
+end
+
+# the size an aspect ratio is fitted in, smaller than the plot area if a backend draws in less
+aspect_ratio_area(sp) = (a = PlotsBase.plotarea(sp); (PlotsBase.width(a), PlotsBase.height(a)))
+
 function widen_to_aspect_ratio(sp, letter, amin, amax)
     aspect_ratio = get_aspect_ratio(sp)
     (aspect_ratio ≡ :none || RecipesPipeline.is3d(sp)) && return amin, amax
     aspect_ratio = aspect_ratio isa Number ? aspect_ratio : 1
-    area = PlotsBase.plotarea(sp)
-    plot_ratio = PlotsBase.height(area) / PlotsBase.width(area)
+    w, h = aspect_ratio_area(sp)
+    plot_ratio = h / w
     dist = amax - amin
 
     factor = if letter ≡ :x
@@ -401,6 +466,12 @@ function process_axis_arg!(plotattributes::AKW, arg, letter = "")
         sym = typeof(arg[1]) <: Number ? :lims : :ticks
         plotattributes[get_attr_symbol(letter, sym)] = arg
 
+        # a range sets the ticks and, unless given, the limits
+    elseif T <: AbstractRange{<:Number}
+        lk = get_attr_symbol(letter, :lims)
+        get(plotattributes, lk, :auto) ≡ :auto && (plotattributes[lk] = extrema(arg))
+        plotattributes[get_attr_symbol(letter, :ticks)] = arg
+
         # xticks/yticks
     elseif T <: AVec
         plotattributes[get_attr_symbol(letter, :ticks)] = arg
@@ -465,7 +536,18 @@ function PlotsBase.attr!(axis::Axis, args...; kw...)
     return axis
 end
 
-get_guide(axis::Axis) = if isnothing(axis[:guide])
+function get_guide(axis::Axis)
+    guide = unit_guide(axis)
+    axis[:formatter] ≡ :offset || return guide
+    sp = first(axis.sps)
+    # UnicodePlots writes the limits and no tick labels
+    PlotsBase.backend_name(sp.plt.backend) ≡ :unicodeplots && return guide
+    note = PlotsBase.tick_offset_note(sp, axis)
+    isempty(note) && return guide
+    return isempty(string(guide)) ? note : "$guide ($note)"
+end
+
+unit_guide(axis::Axis) = if isnothing(axis[:guide])
     ""
 elseif isnothing(axis[:unit]) || axis[:unitformat] ≡ :nounit || isempty(string(axis[:unit]))
     axis[:guide]
@@ -610,21 +692,16 @@ function Commons.get_ticks(
         dvals = axis[:discrete_values]
         ticks = _transform_ticks(axis[:ticks], axis)
         axis.plotattributes[:optimized_ticks] =
-        if (
-                axis[:letter] ≡ :x &&
-                    ticks isa Symbol &&
-                    ticks ≢ :none &&
-                    !isempty(dvals) &&
-                    ispolar(sp)
-            )
-            collect(0:(π / 4):(7π / 4)), string.(0:45:315)
+        if axis[:letter] ≡ :x && ispolar(sp) && _has_ticks(ticks)
+            PlotsBase.polar_angle_ticks(ticks, formatter)
         else
             cvals = axis[:continuous_values]
             # NOTE: unexpanded, see `expand_limits_to_ticks`
             alims = axis_limits(sp, axis[:letter]; expand_int_ticks = false)
             formatter = PlotsBase.typed_formatter(formatter, axis[:formatted])
+            widen = ticks isa Int ? (widens_to_ticks(axis),) : ()
             Base.ScopedValues.@with PlotsBase.TICK_LABEL_BACKEND => sp.plt.backend Commons.get_ticks(
-                ticks, cvals, dvals, alims, axis[:scale], formatter,
+                ticks, cvals, dvals, alims, axis[:scale], formatter, widen...,
             )
         end
     end

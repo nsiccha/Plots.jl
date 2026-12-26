@@ -70,11 +70,11 @@ end
 const DEFAULT_BACKEND =
     lowercase(Preferences.load_preference(PlotsBase, "default_backend", "gr"))
 
-function default_backend()
-    # environment variable preempts the `Preferences` based mechanism
-    name = get(ENV, "PLOTSBASE_DEFAULT_BACKEND", DEFAULT_BACKEND) |> lowercase |> Symbol
-    return backend(name)
-end
+# environment variable preempts the `Preferences` based mechanism
+default_backend_name() =
+    get(ENV, "PLOTSBASE_DEFAULT_BACKEND", DEFAULT_BACKEND) |> lowercase |> Symbol
+
+default_backend() = backend(default_backend_name())
 
 function set_default_backend!(
         backend::Union{Nothing, AbstractString, Symbol} = nothing;
@@ -156,10 +156,16 @@ macro precompile_backend(backend_package)
                             show(devnull, pl)
                             if backend_name() ≡ :plotlyjs
                                 show(PipeBuffer(), MIME"text/html"(), pl)
-                                return  # FIXME: precompilation hang
+                                show(PipeBuffer(), MIME"application/vnd.plotly.v1+json"(), pl)
+                                plotlyjs_syncplot(pl)
+                                return  # image export starts a Kaleido process, which hangs precompilation
                             end
                             if backend_name() ≡ :pgfplotsx
-                                return  # FIXME: `Colors` extension issue for PFPlotsX
+                                # not loaded automatically while precompiling this extension
+                                pgfx = Base.UUID("8314cec4-20b6-5062-9cdb-752b83310925")
+                                Base.require(Base.PkgId(Base.uuid5(pgfx, "ColorsExt"), "ColorsExt"))
+                                show(PipeBuffer(), MIME"application/x-tex"(), pl)
+                                return
                             end
                             if backend_name() ≡ :unicodeplots
                                 savefig(pl, "$fn.txt")

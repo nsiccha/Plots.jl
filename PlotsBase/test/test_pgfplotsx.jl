@@ -161,6 +161,8 @@ with(:pgfplotsx) do
         # a legend placed by its angle
         leg = first(get_pgf_axes(plot(1:2; label = "a", legend = (0, :outer)))).options["legend style"]
         @test leg["anchor"] == "west"
+        leg = first(get_pgf_axes(plot(1:2; label = "a", legend = (at = (0.5, 0.5), anchor = "north")))).options["legend style"]
+        @test leg["anchor"] == "north"
     end
 
     @testset "Surface with NaN" begin
@@ -188,10 +190,39 @@ with(:pgfplotsx) do
         @test unique(table.content.data[:, 2]) ≈ [sqrt(10), sqrt(1000)]
     end
 
+    @testset "Heatmap colored between the centers of its cells (#2857)" begin
+        opt = only(filter(c -> c isa PGFPlotsX.Plot, first(get_pgf_axes(heatmap([1 2 3; 4 5 6]; interpolate = true))).contents)).options
+        @test haskey(opt, "surf") && opt["shader"] == "interp" && opt["mesh/rows"] == 7
+    end
+
+    @testset "the legend of a path with markevery takes its marker (#2523)" begin
+        opt = first(filter(c -> c isa PGFPlotsX.Plot, first(get_pgf_axes(plot(1:10; marker = :circle, markevery = 3, label = "a"))).contents)).options
+        @test opt["legend image post style"]["mark"] == "*"
+    end
+
     @testset "mesh3d of polygons" begin
         pl = mesh3d([0, 1, 1, 0, 2], [0, 0, 1, 1, 0], zeros(5); connections = [(1, 2, 3, 4), (2, 5, 3)])
         table = only(filter(c -> c isa PGFPlotsX.Plot, first(get_pgf_axes(pl)).contents))["patch table"]
         @test split(table, r"\\\\\s*"; keepempty = false) == ["0 1 2", "0 2 3", "1 4 2"]
+    end
+
+    @testset "mesh3d with a gradient color" begin
+        pl = mesh3d([0, 1, 1, 0], [0, 0, 1, 1], zeros(4); connections = [(1, 2, 3), (1, 3, 4)], c = cgrad([:red, :blue]))
+        opt = only(filter(c -> c isa PGFPlotsX.Plot, first(get_pgf_axes(pl)).contents)).options
+        @test opt["fill"] isa PlotsBase.Colorant && opt["faceted color"] isa PlotsBase.Colorant
+    end
+
+    @testset "mesh3d with a palette" begin
+        cols = [palette(:tab10)[i] for i in 1:2]
+        rgb(c) = "rgb=$(Float64(c.r)),$(Float64(c.g)),$(Float64(c.b))"
+        for (fill_z, faces) in ((nothing, cols), ([1, 2], [palette(:tab10)[1], palette(:tab10)[10]]))
+            pl = mesh3d([0, 1, 1, 0], [0, 0, 1, 1], zeros(4); connections = [(1, 2, 3), (1, 3, 4)], c = palette(:tab10), fill_z)
+            opt = only(filter(c -> c isa PGFPlotsX.Plot, first(get_pgf_axes(pl)).contents)).options
+            @test split(opt["patch table with point meta"], r"\\\\\s*"; keepempty = false) ==
+                ["i j k c", "0 1 2 " * rgb(faces[1]), "0 2 3 " * rgb(faces[2])]
+            @test opt["color"] == opt["faceted color"] == PlotsBase.plot_color(cols[1])
+            @test occursin("patch table with point meta", sprint(show, MIME("application/x-tex"), pl))
+        end
     end
 
     @testset "mesh3d colored face by face (#3480)" begin
@@ -204,6 +235,21 @@ with(:pgfplotsx) do
             ["i j k c", "0 1 2 rgb=1.0,0.0,0.0", "0 2 3 rgb=1.0,0.0,0.0", "1 4 2 rgb=0.0,0.0,1.0"]
         @test opt["point meta"] == "explicit symbolic"
         @test !haskey(opt, "fill")
+        pl = mesh3d([0, 1, 1, 0, 2], [0, 0, 1, 1, 0], zeros(5); connections = [(1, 2, 3, 4), (2, 5, 3)], fillcolor = [:red, :blue])
+        opt = only(filter(c -> c isa PGFPlotsX.Plot, first(get_pgf_axes(pl)).contents)).options
+        @test split(opt["patch table with point meta"], r"\\\\\s*"; keepempty = false) ==
+            ["i j k c", "0 1 2 rgb=1.0,0.0,0.0", "0 2 3 rgb=1.0,0.0,0.0", "1 4 2 rgb=0.0,0.0,1.0"]
+    end
+
+    @testset "mesh3d with a value for each vertex (#3480)" begin
+        mesh(connections, fill_z) = mesh3d([0, 1, 1, 0, 2], [0, 0, 1, 1, 0], zeros(5); connections, fill_z, fillcolor = cgrad([:red, :blue]))
+        rows(pl) = split(only(filter(c -> c isa PGFPlotsX.Plot, first(get_pgf_axes(pl)).contents)).options["patch table with point meta"], r"\\\\\s*"; keepempty = false)[2:end]
+        # each face takes the color of the mean of its polygon, here 2.5 and 10 / 3 of 1 to 5
+        @test rows(mesh([(1, 2, 3, 4), (2, 5, 3)], 1:5)) ==
+            ["0 1 2 rgb=0.625,0.0,0.375", "0 2 3 rgb=0.625,0.0,0.375", "1 4 2 rgb=0.4166666666666665,0.0,0.5833333333333335"]
+        # as many values as faces color the faces
+        ijk = ([0, 0, 0, 1, 1], [1, 2, 3, 2, 4], [2, 3, 1, 3, 2])
+        @test rows(mesh(ijk, 1:5))[[1, end]] == ["0 1 2 rgb=1.0,0.0,0.0", "1 4 2 rgb=0.0,0.0,1.0"]
     end
 
     @testset "Surface of matrix x and y" begin
@@ -433,6 +479,12 @@ with(:pgfplotsx) do
         @test wireframe(xs, ys, z, aspect_ratio = 1) isa PlotsBase.Plot
         # TODO: clims are wrong
 
+        # the colormap comes with the axis, so that figures can share one preamble (#2741)
+        pl = plot(heatmap(rand(3, 3); color = :reds), heatmap(rand(3, 3); color = :blues))
+        maps = [axis["colormap"] for axis in get_pgf_axes(pl)]
+        @test startswith(maps[1], "{plots1}{rgb(") && startswith(maps[2], "{plots2}{rgb(")
+        @test !occursin("colormap={plots", PlotsBase.pgfx_preamble(pl))
+
         # the axis shrinks to the aspect ratio, as with the other backends, github.com/JuliaPlots/Plots.jl/issues/4766
         axis = first(get_pgf_axes(heatmap(1:4, 1:4, rand(4, 4); aspect_ratio = :equal, xlims = (0.5, 4.5))))
         @test axis["unit vector ratio"] == "1 1" && axis["unit rescale keep size"] == "false"
@@ -492,6 +544,18 @@ with(:pgfplotsx) do
             get_pgf_axes(heatmap(rand(10, 10); colorbar_formatter = x -> "test")),
         )["colorbar style"]
         @test occursin("test", style["yticklabels"])
+        # SI prefixes, without the common factor pgfplots adds to small values or in math mode
+        style = first(get_pgf_axes(heatmap(1.0e-6 .* [1 2; 3 4]; colorbar_formatter = :si)))["colorbar style"]
+        @test occursin("µ", style["yticklabels"]) && !style["scaled y ticks"]
+        axis = first(get_pgf_axes(plot(1:3, [1.0e-6, 1.0e-3, 1]; yscale = :log10, yformatter = :si)))
+        @test axis["yticklabels"] == "{1µ,10µ,100µ,1m,10m,100m,1}"
+        # `:none` keeps the ticks without labels, also on a log axis
+        axis = first(get_pgf_axes(plot(1:3, [1, 10, 100]; yscale = :log10, formatter = :none)))
+        @test axis["xticklabels"] == "{,,,,}" && axis["yticklabels"] == "{,,}"
+        style = first(get_pgf_axes(heatmap([1 2; 3 4]; colorbar_formatter = :none)))["colorbar style"]
+        @test occursin(r"^\{,*\}$", style["yticklabels"])
+        axis = first(get_pgf_axes(plot(1:3; proj = :polar, formatter = :none)))
+        @test occursin(r"^\{,*\}$", axis["xticklabels"])
 
         # a log colorbar scale maps the colors, not only the labels
         z = reshape(collect(0.01:0.01:1), 10, 10)
@@ -607,6 +671,11 @@ with(:pgfplotsx) do
         pl = plot(1:3, 1:3; quiver = ([1, 1, 1], [1, 1, 1]), seriestype = :quiver, xscale = :log10)
         @test length(plots(pl)) == 3 && all(tips, plots(pl))
         @test tips(only(plots(plot([1, 10, 100], [1, 3, 2]; arrow = true, yscale = :log10))))
+        # arrows with a color of their own, and one that isn't finite left out (#2925)
+        pl = plot(1:3, 1:3; quiver = ([1, NaN, 1], [1, 1, 1]), seriestype = :quiver, line_z = [1, 2, 3], c = cgrad([:red, :blue]))
+        @test [p["color"] for p in plots(pl)] == [RGBA(1, 0, 0, 1), RGBA(0, 0, 1, 1)]
+        pl = plot(1:3, 1:3; quiver = ([1, NaN, 1], [1, 1, 1]), seriestype = :quiver)
+        @test size(only(plots(pl)).data.content.data, 1) == 2
     end
 
     @testset "Annotations" begin
@@ -804,6 +873,37 @@ with(:pgfplotsx) do
             raw"\node at (0,0.5) {\huge hi};"
     end
 
+    @testset "Extra kwargs on an existing plot (#2741)" begin
+        pl = plot(1:3; add = "a", extra_kwargs = :subplot)
+        plot!(pl, 1:3)
+        @test pl[1][:extra_kwargs] == Dict(:add => "a")
+
+        pl = plot(1:3)
+        plot!(pl; colormap_name = "viridis", extra_kwargs = :subplot)
+        @test pl[1][:extra_kwargs] == Dict(:colormap_name => "viridis")
+        plot!(pl; title = "t")
+        @test pl[1][:extra_kwargs] == Dict(:colormap_name => "viridis")
+
+        pl = plot(1:3, layout = 2)
+        plot!(pl; test = "me", subplot = 2, extra_kwargs = :subplot)
+        @test isempty(pl[1][:extra_kwargs])
+        @test pl[2][:extra_kwargs] == Dict(:test => "me")
+
+        pl = plot(1:3; test = "me", extra_kwargs = :plot)
+        plot!(pl; more = 1)
+        @test pl[:extra_plot_kwargs] == Dict(:test => "me", :more => 1)
+
+        pl = plot(1:3)
+        plot!(pl; extra_kwargs = Dict(:subplot => Dict("axis line shift" => "10pt"), :plot => Dict(:test => "me")))
+        @test haskey(only(get_pgf_axes(pl)).options.dict, "axis line shift")
+        @test pl[:extra_plot_kwargs] == Dict(:test => "me")
+
+        pl = plot(1:3, layout = 2)
+        plot!(pl, 1:3; subplot = 2, extra_kwargs = Dict(:subplot => Dict("a" => 1)))
+        title!(pl, "t")
+        @test isempty(pl[1][:extra_kwargs])
+    end
+
     @testset "Titlefonts" begin
         pl = plot(1:5, title = "Test me", title_font = (2, :left))
         @test pl[1][:title] == "Test me"
@@ -841,6 +941,15 @@ with(:pgfplotsx) do
         @test PlotsBase.pgfx_sanitize_string("GDP in \$").s == raw"GDP in \$"
         @test PlotsBase.pgfx_sanitize_string("curly { test }").s == raw"curly \{ test \}"
         @test PlotsBase.pgfx_sanitize_string("area in m^2").s == raw"area in m\^{}2"
+        @test PlotsBase.pgfx_sanitize_string("C:\\Users\\me\\data.csv").s ==
+            raw"C:\textbackslash{}Users\textbackslash{}me\textbackslash{}data.csv"
+        @test PlotsBase.pgfx_sanitize_string("a\\_b").s == raw"a\_b"
+        @test PlotsBase.pgfx_sanitize_string(L"\alpha").s == raw"$\alpha$"
+        tex = sprint(
+            PGFPlotsX.print_tex,
+            only(get_pgf_axes(plot(1:3; title = "C:\\me", annotations = (2, 2, "C:\\me")))),
+        )
+        @test count("C:\\textbackslash{}me", tex) == 2
 
         @test PlotsBase.pgfx_sanitize_string(L"this is #5").s == raw"$this is \#5$"
         @test PlotsBase.pgfx_sanitize_string(L"10% increase").s == raw"$10\% increase$"
@@ -885,7 +994,7 @@ with(:pgfplotsx) do
     end
 
     @testset "Points far outside the limits (#685)" begin
-        axis = first(get_pgf_axes(plot(1:100; ylims = (0, 1))))
+        axis = first(get_pgf_axes(plot(1:100; xlims = (1, 100), ylims = (0, 1))))
         @test axis["restrict y to domain"] == "-10:11" && axis["unbounded coords"] == "jump"
         @test !haskey(axis.options.dict, "restrict x to domain")
         @test !haskey(first(get_pgf_axes(plot(1:100))).options.dict, "restrict y to domain")
@@ -948,11 +1057,195 @@ end
     with(:pgfplotsx) do
         tex(args...; kw...) = String(last(create_plot(args...; kw...)))
         @test occursin("{Big title}", tex(plot(1:3), plot(1:3); plot_title = "Big title"))
+        let t = tex(plot(1:3), plot(1:3); plot_xlabel = "shared time", plot_ylabel = "shared value")
+            @test occursin("{shared value}", t)
+            # below the plots, so at a negative height
+            @test occursin(r"at \([\d.]+mm,-[\d.]+mm\) \{shared time\}", t)
+        end
+        let t = tex(plot(plot(1:3), plot(1:3; plot_title = "inner"); layout = (2, 1)))
+            @test occursin(r"at \([\d.]+mm,-[\d.]+mm\) \{inner\}", t)
+        end
         @test all(side -> occursin("Stealth", tex(1:3; arrow = arrow(:closed, side))), (:head, :tail, :both))
+        # `matrix plot*` fails on a single row or column, those are a mesh through the edges of the cells
+        for z in (reshape(1:3, 1, 3), reshape(1:3, 3, 1), fill(1, 1, 1))
+            single = tex(z; seriestype = :heatmap)
+            @test occursin("shader={flat corner}", single) && !occursin("matrix plot", single)
+        end
+        @test occursin("mesh/rows={4}, mesh/cols={2}", tex([0, 1, 3, 7], [2, 5], [1 2 3]; seriestype = :heatmap))
+        # nor does it draw cells of different sizes, evenly spaced ones are left to it
+        meshed(x, y = [1, 2], z = [1 2 3; 4 5 6]; kw...) = occursin("shader={flat corner}", tex(x, y, z; seriestype = :heatmap, kw...))
+        @test meshed([0, 1, 3, 7], [0, 1, 2])
+        @test meshed([1, 2, 4]) && meshed([1, 2, 3], [1, 2, 4], [1 2 3; 4 5 6; 7 8 9])
+        @test meshed([1, 2, 3]; xscale = :log10) && !meshed([1, 10, 100]; xscale = :log10)
+        @test !meshed([1, 2, 3]) && !meshed([0, 1, 2, 3], [0, 1, 2]) && !meshed(0.0f0:0.1f0:0.2f0)
         r = 1:3
         @test occursin("thisrow{meta}", tex(r, r, (x, y) -> x + y; seriestype = :surface, colorbar_scale = :log10))
         @test occursin("levels={-0.5,0.0,0.5}", tex(r, r, (x, y) -> x * y; seriestype = :contourf, levels = [-0.5, 0, 0.5]))
+        # a number of levels spreads them over `clims`, pgfplots fails on levels beyond them
+        @test occursin("levels={-2.0,-1.0,0.0,1.0,2.0}", tex(r, r, (x, y) -> x * y; seriestype = :contourf, levels = 3, clims = (-2, 2)))
+        # the colorbar of filled contours has flat bands with edges at the levels
+        cbsamples(; kw...) = parse(Int, match(r"samples=\{(\d+)\}", tex(r, r, (x, y) -> x * y; seriestype = :contourf, kw...))[1])
+        @test cbsamples(levels = 3, clims = (-2, 2)) == 5  # four cells
+        @test cbsamples(levels = [-2, -1, 0, 0.5, 2], clims = (-2, 2)) == 9  # edges at multiples of 1/8
+        # the data reaches beyond the levels, the bar spans the data and the edges sit at 1/4, 3/8, 1/2, 9/16, 3/4
+        @test occursin("samples={17}", tex(-2:2, -2:2, (x, y) -> x * y; seriestype = :contourf, levels = [-2, -1, 0, 0.5, 2]))
+        @test occursin("colorbar sampled", tex(r, r, (x, y) -> x * y; seriestype = :contourf))
+        @test !occursin("colorbar sampled", tex(r, r, (x, y) -> x * y; seriestype = :heatmap))
+        # a categorical gradient keeps its last color, the bar has flat bands with edges at the categories
+        c = cgrad([:red, :green, :blue], [0.25, 0.5]; categorical = true)
+        categories = tex(r, r, (x, y) -> x * y; seriestype = :heatmap, c)
+        @test occursin("rgb(1.00000000)=(0.00000000,0.00000000,1.00000000)", categories)
+        @test occursin("samples={5}", categories)
         @test count("addplot", tex(1:3; fillrange = (0, [2, 2, 2]))) == count("addplot", tex(1:3, 1:3, 1:3; fillrange = 0)) == 2
         @test occursin("yticklabels={{10^{1},10^{2}}}", tex(1:3; yscale = :log10, yticks = ([1, 2], ["10^1", "10^2"])))
+    end
+end
+
+@testset "PGFPlotsX draws contours of x and y matrices" begin
+    with(:pgfplotsx) do
+        X = [a - 2b for b in 0:0.5:1, a in 0:0.5:1]
+        Y = [b for b in 0:0.5:1, a in 0:0.5:1]
+        for f in (contour, contourf, contour3d)
+            @test occursin(r"-1\.0\s+0\.5", sprint(show, MIME("application/x-tex"), f(X, Y, X .+ Y; levels = [-0.5])))
+        end
+    end
+end
+
+@testset "PGFPlotsX colors a contour, heatmap or surface with a palette" begin
+    with(:pgfplotsx) do
+        x = range(-2, 2, 10)
+        for f in (contour, contourf, contour3d, heatmap, surface)
+            pl = f(x, x, (x, y) -> x^2 + y^2; c = palette(:tab10))
+            @test occursin("piecewise const", sprint(show, MIME("application/x-tex"), pl))
+        end
+    end
+end
+
+@testset "PGFPlotsX runs dashes through neighboring segments drawn alike" begin
+    with(:pgfplotsx) do
+        paths(args...; kw...) = length(collect(eachmatch(r"\\addplot", String(last(create_plot(args...; kw...))))))
+        z = repeat(1:2, inner = 4)
+        @test paths(1:8; line_z = z, ls = :dash) == paths(1:8, 1:8, 1:8; line_z = z, ls = :dash) == 2
+        @test paths(1:8; lc = [:red, :red, :blue], ls = :dot) == 5
+        @test paths(1:8; line_z = z) == 7
+        @test paths([1, 2, 3, NaN, 5, 6, 7]; line_z = ones(7), ls = :dash) == 2
+        @test paths(1:8; ls = [:dash, :dash, :dot, :dot]) == 4
+        # a fill follows its line, while markers and arrows stay on each segment
+        @test paths(1:8; line_z = z, ls = :dash, fillrange = 0) == 2paths(1:8; line_z = z, ls = :dash)
+        @test paths(1:8; line_z = z, ls = :dash, marker = :circle) == paths(1:8; line_z = z, marker = :circle)
+        @test paths(1:8; line_z = z, ls = :dash, arrow = true) == paths(1:8; line_z = z, arrow = true)
+    end
+end
+
+@testset "PGFPlotsX positions legends, titles and colorbars, adds series code and scales colors of negative data" begin
+    with(:pgfplotsx) do
+        axis_options(args...; kw...) = only(get_pgf_axes(plot(args...; kw...))).options
+        r = 1:3
+        @test axis_options(r)["legend style"]["at"] == "(0.02, 0.98)"  # `:best`, away from the data
+        @test axis_options(r; legend_position = (0.2, 0.3))["legend style"]["at"] == "{(0.2, 0.3)}"
+        @test axis_options(r; legend_position = (30, :inner))["legend style"]["anchor"] == "north east"
+        title = axis_options(r; title = "a", titlelocation = (at = (0.2, 0.9), anchor = :north))["title style"]
+        @test (title["at"], title["anchor"]) == ("{(0.2, 0.9)}", "north")
+        @test axis_options(r; title = "a", titlelocation = (0.2, 0.9))["title style"]["anchor"] == "south"
+
+        cbar = axis_options(r, r, rand(3, 3); seriestype = :heatmap, colorbar = :top)["colorbar style"]
+        @test cbar["at"] == "(0.5, 1.05)"
+        cbar = axis_options(r, r, rand(3, 3); seriestype = :heatmap, colorbar_ticks = :none)["colorbar style"]
+        @test cbar["ytick style"] == "{draw=none}"
+        # a log scale leaves out what is not positive
+        opts = axis_options(r, r, [-1 1 2; 3 4 5; 6 7 8]; seriestype = :heatmap, colorbar_scale = :log10)
+        @test (opts["point meta min"], opts["point meta max"]) == (0, log10(8))
+        # its powers are labelled in math mode, whatever the formatter
+        for formatter in (:plain, identity)
+            cbar = axis_options(r, r, [1 10 100; 1 10 100; 1 10 100]; seriestype = :heatmap, colorbar_scale = :log10, colorbar_formatter = formatter)["colorbar style"]
+            @test cbar["yticklabels"] == "{\$10^{0}\$,\$10^{1}\$,\$10^{2}\$}"
+        end
+        @test axis_options(r; xscale = :log10, xticks = [1], xformatter = :plain)["xticklabels"] == "{\$10^{0}\$}"
+
+        series = last(only(get_pgf_axes(plot(r; extra_kwargs = Dict(:series => Dict(:add => "\\node at (0,0) {x};"))))).contents)
+        @test occursin("\\node at (0,0) {x};", sprint(PGFPlotsX.print_tex, series))
+
+        # polar axes take degrees, also for fills and minor ticks
+        opts = axis_options(r, r; proj = :polar, minorticks = true)
+        @test startswith(opts["extra x ticks"], "{9.0,") && endswith(opts["extra x ticks"], ",351.0}")
+        # angles are labelled in degrees, every 45° unless ticks are given in radians
+        angles(; kw...) = (o = axis_options(r, r; proj = :polar, kw...); (o["xtick"], o["xticklabels"]))
+        degrees(v) = "{" * join(("\$$d^\\circ\$" for d in v), ',') * "}"
+        @test angles() == ("{0.0,45.0,90.0,135.0,180.0,225.0,270.0,315.0}", degrees(0:45:315))
+        @test angles(xticks = [0, π / 2, π]) == ("{0.0,90.0,180.0}", degrees(0:90:180))
+        @test angles(xticks = ([0, π], ["a", "b"])) == ("{0.0,180.0}", "{a,b}")
+        @test angles(xticks = [0, π], xformatter = x -> round(x; digits = 1)) == ("{0.0,180.0}", "{0.0,3.1}")
+        fill = first(only(get_pgf_axes(plot(r, r; proj = :polar, fillrange = 0))).contents)
+        @test occursin("(57.29577951308232,1)", sprint(PGFPlotsX.print_tex, fill))
+        # the radial axis starts at its lower limit
+        opts = axis_options(r, r .+ 2; proj = :polar, ylims = (2, 5))
+        @test opts["y coord trafo/.code"] == "\\pgfmathparse{#1-(2)}"
+        @test opts["y coord inv trafo/.code"] == "\\pgfmathparse{#1+(2)}"
+        @test !haskey(axis_options(r, r; proj = :polar, ylims = (0, 5)), "y coord trafo/.code")
+        # a flipped one has the upper limit at the center, and leaves the angles alone
+        opts = axis_options(r, r .+ 2; proj = :polar, ylims = (2, 5), yflip = true)
+        @test !haskey(opts, "y dir")
+        @test (opts["ymin"], opts["ymax"]) == (5, 2)
+        @test opts["y coord trafo/.code"] == opts["y coord inv trafo/.code"] == "\\pgfmathparse{(5)-(#1)}"
+        # a circle in the middle of the plot area, which takes a layout to have a size
+        polar(size) = only(get_pgf_axes(first(create_plot(r, r; proj = :polar, size)))).options
+        wide, tall, square = polar((600, 300)), polar((300, 600)), polar((300, 300))
+        @test all(o -> o["width"] == o["height"], (wide, tall, square))
+        @test parse(Float64, chopsuffix(wide["xshift"], "mm")) > parse(Float64, chopsuffix(square["xshift"], "mm")) + 30
+        @test length(only(get_pgf_axes(plot(r; seriestype = :straightline, fillrange = 0))).contents) == 2
+        # the guides go below and left of the circle, or to the side given by `guide_position`
+        opts = axis_options(r, r; proj = :polar, xlabel = "a", ylabel = "r")
+        x, y = opts["xlabel style"], opts["ylabel style"]
+        @test (x["at"], x["anchor"], x["rotate"]) == ("{(0.5, 0)}", "north", 0)
+        @test (y["at"], y["anchor"], y["rotate"]) == ("{(0, 0.5)}", "south", 90)
+        @test opts["every axis x label/.style"] == ""
+        keys_in_order = collect(keys(opts.dict))
+        @test findfirst(==("every axis x label/.style"), keys_in_order) < findfirst(==("xlabel style"), keys_in_order)
+        opts = axis_options(r, r; proj = :polar, xguide_position = :top, yguide_position = :right)
+        @test (opts["xlabel style"]["at"], opts["ylabel style"]["at"]) == ("{(0.5, 1)}", "{(1, 0.5)}")
+
+        # no ticks of pgfplots' own
+        for ticks in (0, [], (max = 0,))
+            opts = axis_options(1:10; ticks)
+            @test opts["xtick"] == opts["ytick"] == "\\empty"
+        end
+    end
+end
+
+with(:pgfplotsx) do
+    @testset "`scaling` by category (#2811)" begin
+        function tex(; kw...)
+            pl = plot(1:3; lw = 2, title = "t", label = "l", kw...)
+            scatter!(pl, 1:3; ms = 8, msw = 1)
+            return String(repr("application/x-tex", pl))
+        end
+        base = tex()
+        title_font, fonts2 = "\\fontsize{14 pt}", tex(; scaling = (fonts = 2,))
+        @test occursin(title_font, base) && occursin("\\fontsize{28 pt}", fonts2)
+        lines = tex(; scaling = (lines = 3,))
+        @test occursin("line width={6}", lines) && occursin(title_font, lines)
+        # the ticks, which pgfplots draws at a width of its own
+        width = "line width={$(0.2 * 3)}"
+        @test occursin(width, lines) && !occursin(width, base)
+        markers = tex(; scaling = (markers = 2,))
+        @test occursin("mark size={12.0 pt}", markers) && occursin("mark size={6.0 pt}", base)
+    end
+
+    @testset "surfaces of vectors of points (#2290)" begin
+        function mesh(pl)
+            s = sprint(show, MIME("application/x-tex"), pl)
+            return [parse(Int, match(Regex("mesh/$k=\\{(\\d+)\\}"), s)[1]) for k in ("rows", "cols")]
+        end
+        pts = [(a, b) for a in 0:0.25:1 for b in 0:2]  # `y` runs fastest
+        surf(p) = surface(first.(p), last.(p), first.(p) .^ 2 .+ last.(p))
+        @test mesh(surf(pts)) == [5, 3]
+        @test mesh(surf(sort(pts; by = reverse))) == [3, 5]  # `x` runs fastest
+        # in no order, or with lines which jump back and forth, the points of a grid are sorted
+        table(pl) = replace(sprint(show, MIME("application/x-tex"), pl), r"name path=\{\d+\}" => "")
+        for order in ([4; 1:3; 5:15], [1:3; 13:15; 4:12], [2; 1; 3; 5; 4; 6; 8; 7; 9; 11; 10; 12; 14; 13; 15])
+            @test table(surf(pts[order])) == table(surf(pts))
+        end
+        @test mesh(surf([(a - 2b, b) for a in 0:0.25:1 for b in 0:2])) == [5, 3]  # sheared
+        @test_throws ArgumentError mesh(surf([(sin(i), cos(2i)) for i in 1:15]))
     end
 end
